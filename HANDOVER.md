@@ -42,7 +42,7 @@ their own copy in the demos repository.
 
 ## Not done
 
-- No GitHub repository, nothing pushed. One local commit.
+- No GitHub repository, nothing pushed. Local commits only.
 - The demos repo is unchanged. Moving it to this module (imports, Makefile
   on `ps2.mk`, delete `lib/` except `lib/gokart`) is the next step, when the
   user says so. Until then a fix here must be copied there, or the other way.
