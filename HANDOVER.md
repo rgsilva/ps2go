@@ -40,6 +40,19 @@ their own copy in the demos repository.
   `os.Mount` cannot expose `fio` (TinyGo's baremetal `os.OpenFile` builds
   stdio handles only).
 
+- `gsmesh` (2026-11-28, for RO-PS2's tribench): static meshes with all
+  vertex work on the EE. Meshes = shared positions + batches (Quads,
+  Triangles, Strips) of corners (position index, color, u, v), one texture
+  per batch, optional back-face cull. Per mesh: bounding box against the
+  view (cull, or per-primitive tests when it crosses the near plane or the
+  guard band; such primitives are dropped, not clipped). REGLIST packets
+  (24 bytes a vertex; quads carry PRIM in the register list) written
+  through the UCAB segment into two alternating buffers, sent by DMA REF
+  tags injected into gsKit's queue (`gskit.QueueRef`). Z = near/w * 65535
+  (16-bit Z, GEQUAL). Not on real hardware yet.
+- `gskit`: `QueueRef`, `WaitDMA`, `WaitFinish`, `GSTexture.TEX0/TEX1`.
+- `ticks`: COP0 Count (EE cycles), checked against `time.Now` in PCSX2.
+
 ## Not done
 
 - No GitHub repository, nothing pushed. Local commits only.
