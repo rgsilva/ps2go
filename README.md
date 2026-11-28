@@ -1,0 +1,65 @@
+# ps2go
+
+Go packages for the PlayStation 2, for programs built with the
+[tinygo-ps2](https://github.com/rgsilva/tinygo-ps2) fork (`-target ps2`) and
+linked against the ps2sdk and gsKit.
+
+## Packages
+
+| Package | What it does |
+|---|---|
+| `gskit` | graphics: screen, textures (CT32, CT16, T8 with palettes), sprites, fonts, 3D triangle lists |
+| `dmakit` | DMA setup, needed before gsKit |
+| `libpad` | controllers |
+| `sifrpc` | IOP reset and module loading |
+| `iop` | the IOP modules (IRX), embedded |
+| `debug` | text on the screen and on the serial port |
+| `rtc` | wall clock from the console's RTC |
+| `netman`, `ps2ip`, `ps2net` | ethernet, TCP/IP, and the driver behind Go's `net` package |
+| `tls13` | TLS 1.3 client, wired into `ps2net` for `net/http` https |
+| `fonts` | FNT fonts |
+| `vec` | `float32` vectors and matrices |
+| `harness` | guest side of the PCSX2 test harness |
+
+## Tools
+
+- `tools/pcsx2/`: the headless PCSX2 harness (`ps2test.py`: run, wait for a
+  marker, screenshots, visual comparison, emulated network).
+- `tools/png2raw.py`: PNG to raw GS textures.
+- `tools/mkiso.py`: bootable disc images.
+- `tools/mkpixfont.py`: builds `fonts/pixel.fnt`.
+- `tools/mips64r5900el-ps2-elf-gcc`: runs the ps2sdk gcc from the ps2dev
+  Docker image when there is no native one on `PATH`.
+
+## Using it from another project
+
+Until this module is published, point at a local checkout in `go.mod`:
+
+```
+require github.com/rgsilva/ps2go v0.0.0
+replace github.com/rgsilva/ps2go => ../ps2go
+```
+
+and include `ps2.mk` from the project's Makefile:
+
+```make
+PS2GO ?= ../ps2go
+include $(PS2GO)/ps2.mk
+
+build/game.elf: $(PS2GO_IRX) $(wildcard cmd/game/*.go)
+	$(call ps2go_build,$@,./cmd/game)
+
+check: build/game.elf
+	$(PS2TEST) --until 'Game start' --timeout 30 $<
+```
+
+`ps2.mk` reads `config.mk` from the project's directory (`PS2DEV`, `TINYGO`).
+`$(PS2GO_IRX)` copies the IOP modules from `$PS2DEV` into `iop/`; `PS2DEV=...
+go generate ./iop` does the same without make.
+
+## Checking this repository
+
+```
+make          # build/smoke.elf (examples/smoke)
+make check    # go test ./tls13, then boot the smoke program in PCSX2
+```

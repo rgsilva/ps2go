@@ -1,0 +1,9 @@
+build/
+config.mk
+go.work
+go.work.sum
+__pycache__/
+.DS_Store
+# IOP modules copied from the ps2sdk (go generate ./iop)
+iop/*.irx
+iop/.irx-stamp
