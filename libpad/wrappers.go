@@ -32,6 +32,8 @@ type (
 		L1, L2, R1, R2                  bool
 		Triangle, Circle, Cross, Square bool
 		Select, Start                   bool
+		// Sticks, 0..255 with 128 at rest; in analog mode only (SetAnalog).
+		LX, LY, RX, RY uint8
 	}
 )
 
@@ -87,6 +89,15 @@ func (p *Pad) State() int { return int(C.padGetState(C.int(p.port), C.int(p.slot
 // Stable reports whether a pad is connected and answering.
 func (p *Pad) Stable() bool { return p.State() == PAD_STATE_STABLE }
 
+// SetAnalog puts a DualShock into analog mode, locked, so that the sticks
+// report. It fails on a pad without sticks.
+func (p *Pad) SetAnalog() error {
+	if C.padSetMainMode(C.int(p.port), C.int(p.slot), C.PAD_MMODE_DUALSHOCK, C.PAD_MMODE_LOCK) != 1 {
+		return fmt.Errorf("libpad: padSetMainMode failed")
+	}
+	return nil
+}
+
 // Read returns the buttons held down. ok is false when the pad had no data
 // this frame (the result is then all released).
 func (p *Pad) Read() (r ReadResult, ok bool) {
@@ -108,6 +119,8 @@ func (p *Pad) Read() (r ReadResult, ok bool) {
 	r.Square = btns&PAD_SQUARE == 0
 	r.Start = btns&PAD_START == 0
 	r.Select = btns&PAD_SELECT == 0
+	r.LX, r.LY = uint8(p.status.ljoy_h), uint8(p.status.ljoy_v)
+	r.RX, r.RY = uint8(p.status.rjoy_h), uint8(p.status.rjoy_v)
 	return r, true
 }
 
