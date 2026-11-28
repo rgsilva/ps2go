@@ -24,6 +24,22 @@ their own copy in the demos repository.
 - `examples/smoke` and `make check`: pass in PCSX2. An outside project with
   a `replace` in its `go.mod` and `ps2.mk` included also builds and boots.
 
+## Added after the copy (not in the demos repo's lib/)
+
+- `fio`: read-only files from `host:` and `cdrom0:` on ps2sdk fileio (no
+  extra IRX), rebinding after an IOP reset through `sifrpc.Generation()`.
+  `examples/fiotest` checks it from the host filesystem and from a disc
+  (`make check`). `mass:` (USB) is not done: one more entry in `devices`
+  plus the USB modules.
+- `libpad`: stick values (`LX LY RX RY`) and `Pad.SetAnalog()`. Not checked
+  with a real stick: the harness only presses buttons.
+- Harness: every run enables PCSX2's HostFs (data dir `data-hostfs`); the
+  root of `host:` is the ELF's directory.
+- Found by M0: `debug.Printf` (libdebug's scr_printf) after gsKit is up
+  corrupts the picture and stalls the frame loop; use `debug.Serialf` then.
+  `os.Mount` cannot expose `fio` (TinyGo's baremetal `os.OpenFile` builds
+  stdio handles only).
+
 ## Not done
 
 - No GitHub repository, nothing pushed. One local commit.

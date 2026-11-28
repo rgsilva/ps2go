@@ -13,6 +13,7 @@ linked against the ps2sdk and gsKit.
 | `libpad` | controllers |
 | `sifrpc` | IOP reset and module loading |
 | `iop` | the IOP modules (IRX), embedded |
+| `fio` | read-only files from `host:` and `cdrom0:` |
 | `debug` | text on the screen and on the serial port |
 | `rtc` | wall clock from the console's RTC |
 | `netman`, `ps2ip`, `ps2net` | ethernet, TCP/IP, and the driver behind Go's `net` package |
@@ -61,5 +62,5 @@ go generate ./iop` does the same without make.
 
 ```
 make          # build/smoke.elf (examples/smoke)
-make check    # go test ./tls13, then boot the smoke program in PCSX2
+make check    # host tests, then the smoke and file programs in PCSX2 (ELF and disc)
 ```

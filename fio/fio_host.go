@@ -1,0 +1,54 @@
+//go:build !ps2
+
+package fio
+
+import (
+	"os"
+	"strings"
+)
+
+// The host backend maps host: onto the current directory, for tests of the
+// pure Go side; there is no disc.
+
+var files = map[int]*os.File{}
+var next = 3
+var generation int
+
+func sysGeneration() int { return generation }
+
+func sysInit() int { return 0 }
+
+func sysOpen(name string) int {
+	f, err := os.Open(strings.TrimPrefix(name, "host:"))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return -2
+		}
+		return -5
+	}
+	next++
+	files[next] = f
+	return next
+}
+
+func sysClose(fd int) int {
+	if f := files[fd]; f != nil {
+		f.Close()
+		delete(files, fd)
+		return 0
+	}
+	return -9
+}
+
+func sysRead(fd int, p []byte) int {
+	n, _ := files[fd].Read(p)
+	return n
+}
+
+func sysSeek(fd int, off int64, whence int) int {
+	n, err := files[fd].Seek(off, whence)
+	if err != nil {
+		return -22
+	}
+	return int(n)
+}

@@ -31,9 +31,16 @@ import (
 	"unsafe"
 )
 
+var generation int
+
+// Generation counts the IOP resets so far; RPC clients bound to an earlier
+// one must bind again.
+func Generation() int { return generation }
+
 // ResetAndPatchIOP resets the IOP and applies the sbv patches so that modules
 // can be loaded from EE memory.
 func ResetAndPatchIOP() error {
+	generation++
 	if ret := int(C.resetAndPatchIOP()); ret != 0 {
 		return fmt.Errorf("sifrpc: IOP reset failed: %d", ret)
 	}

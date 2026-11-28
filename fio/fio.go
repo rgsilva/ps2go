@@ -1,0 +1,315 @@
+// Package fio reads files from the console's devices through the IOP's
+// file service (ps2sdk fileio, FIO RPC): host: (PCSX2's host filesystem,
+// ps2link) and cdrom0: (the disc). Read-only.
+//
+// A path is "<device>:<name>". For cdrom0: slashes become backslashes, the
+// name is upper-cased and ";1" is appended when there is no version, so
+// "cdrom0:data/map.bin" opens "\DATA\MAP.BIN;1". Another device (mass:) is
+// one more entry in devices.
+//
+// Reads go straight into the caller's slice: the IOP moves the 64-byte
+// aligned middle by DMA and the library copies the unaligned head and tail.
+//
+// An IOP reset (sifrpc.ResetAndPatchIOP) invalidates the RPC client and
+// every open file: fio binds again on the next call and a File opened before
+// the reset returns ErrReset.
+package fio
+
+import (
+	"errors"
+	"io"
+	"io/fs"
+	"strings"
+	"sync"
+)
+
+// ErrReset is returned by a File that was opened before an IOP reset.
+var ErrReset = errors.New("fio: file invalidated by an IOP reset")
+
+// maxChunk is the largest transfer of one RPC.
+const maxChunk = 1 << 20
+
+// A device maps a path prefix to the name the IOP's ioman wants. missing is
+// what its open returns for a file that is not there (PCSX2's host: says
+// I/O error, the disc driver says -1); Open reports it as a missing file.
+type device struct {
+	prefix  string
+	path    func(name string) string
+	missing Errno
+}
+
+var devices = []device{
+	{"host:", func(n string) string { return "host:" + n }, -5},
+	{"cdrom0:", cdromPath, -1},
+}
+
+func cdromPath(name string) string {
+	name = strings.ToUpper(strings.ReplaceAll(name, "/", "\\"))
+	if !strings.HasPrefix(name, "\\") {
+		name = "\\" + name
+	}
+	if !strings.Contains(name, ";") {
+		name += ";1"
+	}
+	return "cdrom0:" + name
+}
+
+func findDevice(path string) *device {
+	for i := range devices {
+		if strings.HasPrefix(path, devices[i].prefix) {
+			return &devices[i]
+		}
+	}
+	return nil
+}
+
+// Errno is a negative IOP error code as the file service returns it.
+type Errno int
+
+func (e Errno) Error() string {
+	switch e {
+	case -2:
+		return "no such file"
+	case -5:
+		return "I/O error"
+	case -13:
+		return "permission denied"
+	case -19:
+		return "no such device"
+	case -21:
+		return "is a directory"
+	}
+	return "IOP error " + itoa(int(e))
+}
+
+const errNotFound Errno = -2
+
+// Is reports whether e means a missing file or device.
+func (e Errno) Is(target error) bool {
+	return (e == errNotFound || e == -19) && target == fs.ErrNotExist
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var b [20]byte
+	i, neg := len(b), n < 0
+	if neg {
+		n = -n
+	}
+	for ; n > 0; n /= 10 {
+		i--
+		b[i] = byte('0' + n%10)
+	}
+	if neg {
+		i--
+		b[i] = '-'
+	}
+	return string(b[i:])
+}
+
+// mu serializes the RPC client, which has one channel.
+var (
+	mu    sync.Mutex
+	bound = -1 // the IOP generation the client is bound to
+)
+
+// bind makes the RPC client usable for the current IOP generation.
+func bind() error {
+	if g := sysGeneration(); g != bound {
+		if r := sysInit(); r < 0 {
+			return &fs.PathError{Op: "init", Path: "fio", Err: Errno(r)}
+		}
+		bound = g
+	}
+	return nil
+}
+
+// A File is an open file. It is safe for concurrent use.
+type File struct {
+	fd     int
+	gen    int
+	path   string
+	size   int64
+	pos    int64 // offset for Read
+	fdpos  int64 // the file service's own offset
+	closed bool
+}
+
+// Open opens the named file for reading.
+func Open(path string) (*File, error) {
+	dev := findDevice(path)
+	if dev == nil {
+		return nil, &fs.PathError{Op: "open", Path: path, Err: errors.New("unknown device")}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if err := bind(); err != nil {
+		return nil, err
+	}
+	fd := sysOpen(dev.path(path[len(dev.prefix):]))
+	if fd < 0 {
+		if Errno(fd) == dev.missing {
+			fd = int(errNotFound)
+		}
+		return nil, &fs.PathError{Op: "open", Path: path, Err: Errno(fd)}
+	}
+	size := sysSeek(fd, 0, io.SeekEnd)
+	if size < 0 {
+		sysClose(fd)
+		return nil, &fs.PathError{Op: "seek", Path: path, Err: Errno(size)}
+	}
+	if r := sysSeek(fd, 0, io.SeekStart); r < 0 {
+		sysClose(fd)
+		return nil, &fs.PathError{Op: "seek", Path: path, Err: Errno(r)}
+	}
+	return &File{fd: fd, gen: bound, path: path, size: int64(size)}, nil
+}
+
+// ReadFile reads the whole named file.
+func ReadFile(path string) ([]byte, error) {
+	f, err := Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	buf := make([]byte, f.size)
+	if _, err := f.ReadAt(buf, 0); err != nil && err != io.EOF {
+		return nil, err
+	}
+	return buf, nil
+}
+
+// Size returns the file's length in bytes.
+func (f *File) Size() int64 { return f.size }
+
+func (f *File) usable(op string) error {
+	if f.closed {
+		return &fs.PathError{Op: op, Path: f.path, Err: fs.ErrClosed}
+	}
+	if f.gen != sysGeneration() {
+		return &fs.PathError{Op: op, Path: f.path, Err: ErrReset}
+	}
+	return nil
+}
+
+// fill reads len(p) bytes at off; p must lie inside the file.
+func (f *File) fill(p []byte, off int64) error {
+	if f.fdpos != off {
+		if r := sysSeek(f.fd, off, io.SeekStart); r < 0 {
+			return &fs.PathError{Op: "seek", Path: f.path, Err: Errno(r)}
+		}
+		f.fdpos = off
+	}
+	for done := 0; done < len(p); {
+		n := len(p) - done
+		if n > maxChunk {
+			n = maxChunk
+		}
+		r := sysRead(f.fd, p[done:done+n])
+		if r < 0 {
+			f.fdpos = -1
+			return &fs.PathError{Op: "read", Path: f.path, Err: Errno(r)}
+		}
+		if r == 0 {
+			f.fdpos = -1
+			return &fs.PathError{Op: "read", Path: f.path, Err: io.ErrUnexpectedEOF}
+		}
+		done += r
+		f.fdpos += int64(r)
+	}
+	return nil
+}
+
+// Read implements io.Reader.
+func (f *File) Read(p []byte) (int, error) {
+	mu.Lock()
+	defer mu.Unlock()
+	if err := f.usable("read"); err != nil {
+		return 0, err
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if f.pos >= f.size {
+		return 0, io.EOF
+	}
+	if rest := f.size - f.pos; int64(len(p)) > rest {
+		p = p[:rest]
+	}
+	if err := f.fill(p, f.pos); err != nil {
+		return 0, err
+	}
+	f.pos += int64(len(p))
+	return len(p), nil
+}
+
+// ReadAt implements io.ReaderAt. It does not move the Read offset.
+func (f *File) ReadAt(p []byte, off int64) (int, error) {
+	mu.Lock()
+	defer mu.Unlock()
+	if err := f.usable("read"); err != nil {
+		return 0, err
+	}
+	if off < 0 {
+		return 0, &fs.PathError{Op: "read", Path: f.path, Err: errors.New("negative offset")}
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if off >= f.size {
+		return 0, io.EOF
+	}
+	short := false
+	if rest := f.size - off; int64(len(p)) > rest {
+		p, short = p[:rest], true
+	}
+	if err := f.fill(p, off); err != nil {
+		return 0, err
+	}
+	if short {
+		return len(p), io.EOF
+	}
+	return len(p), nil
+}
+
+// Seek implements io.Seeker.
+func (f *File) Seek(offset int64, whence int) (int64, error) {
+	mu.Lock()
+	defer mu.Unlock()
+	if err := f.usable("seek"); err != nil {
+		return 0, err
+	}
+	switch whence {
+	case io.SeekStart:
+	case io.SeekCurrent:
+		offset += f.pos
+	case io.SeekEnd:
+		offset += f.size
+	default:
+		return 0, &fs.PathError{Op: "seek", Path: f.path, Err: errors.New("invalid whence")}
+	}
+	if offset < 0 {
+		return 0, &fs.PathError{Op: "seek", Path: f.path, Err: errors.New("negative position")}
+	}
+	f.pos = offset
+	return offset, nil
+}
+
+// Close implements io.Closer.
+func (f *File) Close() error {
+	mu.Lock()
+	defer mu.Unlock()
+	if f.closed {
+		return &fs.PathError{Op: "close", Path: f.path, Err: fs.ErrClosed}
+	}
+	f.closed = true
+	if f.gen != sysGeneration() {
+		return nil
+	}
+	if r := sysClose(f.fd); r < 0 {
+		return &fs.PathError{Op: "close", Path: f.path, Err: Errno(r)}
+	}
+	return nil
+}
