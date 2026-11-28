@@ -32,7 +32,8 @@ type (
 		L1, L2, R1, R2                  bool
 		Triangle, Circle, Cross, Square bool
 		Select, Start                   bool
-		// Sticks, 0..255 with 128 at rest; in analog mode only (SetAnalog).
+		// Sticks: 0..255, left/up are low, 127 or 128 at rest. Only in
+		// analog mode (SetAnalog); a pad in digital mode reports 128.
 		LX, LY, RX, RY uint8
 	}
 )
@@ -119,8 +120,11 @@ func (p *Pad) Read() (r ReadResult, ok bool) {
 	r.Square = btns&PAD_SQUARE == 0
 	r.Start = btns&PAD_START == 0
 	r.Select = btns&PAD_SELECT == 0
-	r.LX, r.LY = uint8(p.status.ljoy_h), uint8(p.status.ljoy_v)
-	r.RX, r.RY = uint8(p.status.rjoy_h), uint8(p.status.rjoy_v)
+	r.LX, r.LY, r.RX, r.RY = 128, 128, 128, 128
+	if p.status.mode>>4 >= 7 { // 0x4x digital, 0x7x analog
+		r.LX, r.LY = uint8(p.status.ljoy_h), uint8(p.status.ljoy_v)
+		r.RX, r.RY = uint8(p.status.rjoy_h), uint8(p.status.rjoy_v)
+	}
 	return r, true
 }
 

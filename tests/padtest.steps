@@ -1,0 +1,39 @@
+# Sticks in default mode, then after Start (SetAnalog).
+until PADTEST ready
+sleep 1
+pad lleft 0.4
+sleep 0.2
+pad lright 0.4
+sleep 0.2
+pad lup 0.4
+sleep 0.2
+pad ldown 0.4
+sleep 0.2
+pad rleft 0.4
+sleep 0.2
+pad rright 0.4
+sleep 0.2
+pad rup 0.4
+sleep 0.2
+pad rdown 0.4
+sleep 0.2
+pad start 0.3
+until PADTEST analog mode set
+sleep 0.5
+pad lleft 0.4
+sleep 0.2
+pad lright 0.4
+sleep 0.2
+pad lup 0.4
+sleep 0.2
+pad ldown 0.4
+sleep 0.2
+pad rleft 0.4
+sleep 0.2
+pad rright 0.4
+sleep 0.2
+pad rup 0.4
+sleep 0.2
+pad rdown 0.4
+sleep 0.2
+sleep 0.5

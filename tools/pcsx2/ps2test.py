@@ -11,7 +11,8 @@ holds squashfs-root/ (the extracted AppImage) and data/ (ini, bios, logs).
 Visual mode (--visual STEPS, --screenshot PATH) renders with PCSX2's software
 renderer (see visual.py) and follows a steps file: `until TEXT` waits for a
 guest output line, `sleep SECS`, `pad BUTTON [HOLD]` presses a controller
-button (start, cross, ...), `key KEYSYM [HOLD]` any key, `shot NAME [TOL]`
+button (start, cross, ...) or tilts a stick fully (lleft, lright, lup,
+ldown, rleft, rright, rup, rdown) for HOLD seconds, `key KEYSYM [HOLD]` any key, `shot NAME [TOL]`
 takes a screenshot and compares it with the reference NAME.png next to the
 steps file (--update writes the references instead). The verdict is FAIL when
 a screenshot is blank or differs from its reference by more than TOL percent

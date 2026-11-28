@@ -26,6 +26,11 @@ INI_OVERRIDES = {
     ("EmuCore/GS", "OsdShowVideoCapture"): "false",
     ("EmuCore/GS", "OsdShowInputRec"): "false",
     ("SPU2/Output", "Backend"): "Null",
+    # Sticks on keys (full deflection), see PAD_KEYS.
+    ("Pad1", "LLeft"): "Keyboard/A", ("Pad1", "LRight"): "Keyboard/D",
+    ("Pad1", "LUp"): "Keyboard/W", ("Pad1", "LDown"): "Keyboard/S",
+    ("Pad1", "RLeft"): "Keyboard/F", ("Pad1", "RRight"): "Keyboard/H",
+    ("Pad1", "RUp"): "Keyboard/T", ("Pad1", "RDown"): "Keyboard/G",
     # A second pad on keys the first and the hotkeys do not use (PAD2_KEYS).
     ("Pad2", "Type"): "DualShock2",
     ("Pad2", "Up"): "Keyboard/Y", ("Pad2", "Down"): "Keyboard/N",
@@ -43,6 +48,9 @@ PAD_KEYS = {
     "cross": "k", "circle": "l", "triangle": "i", "square": "j",
     "up": "Up", "down": "Down", "left": "Left", "right": "Right",
     "l1": "q", "l2": "1", "r1": "e", "r2": "3",
+    # Sticks (LLeft ... RDown): full deflection while the key is held.
+    "lleft": "a", "lright": "d", "lup": "w", "ldown": "s",
+    "rleft": "f", "rright": "h", "rup": "t", "rdown": "g",
 }
 # The second pad's buttons (the [Pad2] overrides above).
 PAD2_KEYS = {

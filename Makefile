@@ -6,7 +6,7 @@ include ps2.mk
 BUILD = build
 SOURCES := $(shell find . \( -name '*.go' -o -name '*.c' -o -name '*.fnt' \) -not -path './$(BUILD)/*')
 
-.PHONY: all check irx run-smoke
+.PHONY: all check check-padtest irx run-smoke
 .DELETE_ON_ERROR:
 
 all: $(BUILD)/smoke.elf
@@ -15,6 +15,9 @@ irx: $(PS2GO_IRX)
 
 $(BUILD)/smoke.elf: $(SOURCES) $(PS2GO_IRX) Makefile ps2.mk
 	$(call ps2go_build,$@,./examples/smoke)
+
+$(BUILD)/padtest.elf: $(SOURCES) $(PS2GO_IRX) Makefile ps2.mk
+	$(call ps2go_build,$@,./examples/padtest)
 
 $(BUILD)/fiotest.elf: $(SOURCES) $(PS2GO_IRX) Makefile ps2.mk
 	$(call ps2go_build,$@,./examples/fiotest)
@@ -27,7 +30,24 @@ $(BUILD)/fiotest.dat: Makefile
 $(BUILD)/fiotest.iso: $(BUILD)/fiotest.elf $(BUILD)/fiotest.dat
 	$(MKISO) -x $(BUILD)/fiotest.dat $@ $<
 
-check: $(BUILD)/smoke.elf $(BUILD)/fiotest.elf $(BUILD)/fiotest.dat $(BUILD)/fiotest.iso
+# Sticks held with the harness's keyboard bindings: default mode reports 128,
+# analog mode 0 (left, up) or 255 (right, down) and ~128 on release.
+check-padtest: $(BUILD)/padtest.elf tests/padtest.steps
+	$(PS2TEST) --timeout 90 --log $(BUILD)/padtest.log --visual tests/padtest.steps $<
+	@l=$(BUILD)/padtest.log; rest='LX=12[78] LY=12[78] RX=12[78] RY=12[78]'; \
+	  grep -q "PADTEST default LX=128 LY=128 RX=128 RY=128" $$l && \
+	  grep -q "PADTEST analog LX=0 LY=12[78] RX=12[78] RY=12[78]" $$l && \
+	  grep -q "PADTEST analog LX=255 LY=12[78] RX=12[78] RY=12[78]" $$l && \
+	  grep -q "PADTEST analog LX=12[78] LY=0 RX=12[78] RY=12[78]" $$l && \
+	  grep -q "PADTEST analog LX=12[78] LY=255 RX=12[78] RY=12[78]" $$l && \
+	  grep -q "PADTEST analog LX=12[78] LY=12[78] RX=0 RY=12[78]" $$l && \
+	  grep -q "PADTEST analog LX=12[78] LY=12[78] RX=255 RY=12[78]" $$l && \
+	  grep -q "PADTEST analog LX=12[78] LY=12[78] RX=12[78] RY=0" $$l && \
+	  grep -q "PADTEST analog LX=12[78] LY=12[78] RX=12[78] RY=255" $$l && \
+	  grep -q "PADTEST analog $$rest" $$l && echo "check padtest: ok" \
+	  || { echo "check padtest: FAIL"; grep PADTEST $$l; exit 1; }
+
+check: $(BUILD)/smoke.elf $(BUILD)/fiotest.elf $(BUILD)/fiotest.dat $(BUILD)/fiotest.iso check-padtest
 	go test ./tls13 ./fio
 	$(PS2TEST) --until 'Smoke start' --timeout 30 $<
 	$(PS2TEST) --until 'FIOTEST PASS' --timeout 60 $(BUILD)/fiotest.elf
