@@ -6,7 +6,7 @@ include ps2.mk
 BUILD = build
 SOURCES := $(shell find . \( -name '*.go' -o -name '*.c' -o -name '*.fnt' \) -not -path './$(BUILD)/*')
 
-.PHONY: all check check-padtest irx run-smoke
+.PHONY: all check check-padtest check-nettest irx run-smoke
 .DELETE_ON_ERROR:
 
 all: $(BUILD)/smoke.elf
@@ -29,6 +29,14 @@ $(BUILD)/fiotest.dat: Makefile
 
 $(BUILD)/fiotest.iso: $(BUILD)/fiotest.elf $(BUILD)/fiotest.dat
 	$(MKISO) -x $(BUILD)/fiotest.dat $@ $<
+
+$(BUILD)/nettest.elf: $(SOURCES) $(PS2GO_IRX) Makefile ps2.mk
+	$(call ps2go_build,$@,./examples/nettest)
+
+# ps2net.Conn against the harness's echo server (emulated ethernet); not part
+# of `check`, which runs without the network.
+check-nettest: $(BUILD)/nettest.elf
+	$(PS2TEST) --net --until 'NETTEST PASS' --timeout 60 $<
 
 # Sticks held with the harness's keyboard bindings: default mode reports 128,
 # analog mode 0 (left, up) or 255 (right, down) and ~128 on release.

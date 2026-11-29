@@ -12,6 +12,19 @@ package debug
 static void scr_puts(const char *s) {
 	scr_printf("%s", s);
 }
+
+// serial_write sends n bytes through a static buffer (cut at 511).
+static void serial_write(const char *s, int n) {
+	static char buf[512];
+	if (n > 511) {
+		n = 511;
+	}
+	for (int i = 0; i < n; i++) {
+		buf[i] = s[i];
+	}
+	buf[n] = 0;
+	sio_putsn(buf);
+}
 */
 import "C"
 import (
@@ -37,6 +50,15 @@ func Serialf(format string, args ...interface{}) {
 	str := C.CString(fmt.Sprintf(format, args...))
 	C.sio_putsn(str)
 	C.free(unsafe.Pointer(str))
+}
+
+// SerialBytes writes b on the serial port without allocating (Serialf
+// formats and allocates). At most 511 bytes go out.
+func SerialBytes(b []byte) {
+	if len(b) == 0 {
+		return
+	}
+	C.serial_write((*C.char)(unsafe.Pointer(&b[0])), C.int(len(b)))
 }
 
 func Clear() {
