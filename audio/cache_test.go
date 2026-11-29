@@ -1,6 +1,7 @@
 package audio
 
 import (
+	"os"
 	"testing"
 
 	"github.com/rgsilva/ps2go/audio/snd"
@@ -106,5 +107,57 @@ func TestVoicesAndPan(t *testing.T) {
 	v := c.Play(id, 1, 0)
 	if !v.Valid() || fake.vols[v.ch][0] != fake.vols[v.ch][1] {
 		t.Fatalf("center %v", fake.vols[v.ch])
+	}
+}
+
+func TestPrefetch(t *testing.T) {
+	c := setup(t, 0)
+	sounds := []snd.Sound{
+		{Name: "a.wav", Rate: 22050, PCM: make([]int16, 28*40)},
+		{Name: "b.wav", Rate: 22050, PCM: make([]int16, 28*50)},
+		{Name: "big.wav", Rate: 22050, PCM: make([]int16, 28*5000)},
+	}
+	path := t.TempDir() + "/t.snd"
+	if err := os.WriteFile(path, snd.BuildBank(sounds), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b, err := OpenBank("host:" + path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, bb, big := c.Register(b, "a.wav"), c.Register(b, "b.wav"), c.Register(b, "big.wav")
+	if !c.Prefetch(a) || !c.PrefetchBusy() {
+		t.Fatal("prefetch not started")
+	}
+	if c.Prefetch(bb) {
+		t.Fatal("a second prefetch started while one is in flight")
+	}
+	for i := 0; i < 5 && !c.Resident(a); i++ {
+		c.PollPrefetch()
+	}
+	if !c.Resident(a) || c.PrefetchBusy() {
+		t.Fatal("sound not uploaded after the read")
+	}
+	if c.Prefetch(a) {
+		t.Fatal("prefetch of a resident sound")
+	}
+	if c.Prefetch(big) {
+		t.Fatal("prefetch of a sound over PrefetchMax")
+	}
+	// A sync Play of another sound while a prefetch is in flight.
+	if !c.Prefetch(bb) {
+		t.Fatal("second prefetch")
+	}
+	if !c.Play(big, 1, 0).Valid() {
+		t.Fatal("play of a big sound during a prefetch")
+	}
+	for i := 0; i < 5 && !c.Resident(bb); i++ {
+		c.PollPrefetch()
+	}
+	if !c.Resident(bb) {
+		t.Fatal("prefetched sound lost")
+	}
+	if !c.Play(bb, 1, 0).Valid() {
+		t.Fatal("prefetched sound does not play")
 	}
 }

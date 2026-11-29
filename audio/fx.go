@@ -63,6 +63,8 @@ type Cache struct {
 	nextAud                 int
 	evict, compact, dropped int
 	gen                     int
+	pf                      prefetchState
+	old                     []int32 // compaction scratch
 }
 
 var theCache *Cache
@@ -73,7 +75,7 @@ func NewCache(budget int) *Cache {
 	if budget <= 0 || budget > SPUCapacity {
 		budget = SPUCapacity
 	}
-	c := &Cache{budget: budget, nextAud: 1, gen: -1}
+	c := &Cache{budget: budget, nextAud: 1, gen: -1, stack: make([]int32, 0, 512), old: make([]int32, 0, 512)}
 	theCache = c
 	return c
 }
@@ -176,11 +178,16 @@ func (c *Cache) drop(i int) {
 	c.live -= e.size
 }
 
-func (c *Cache) upload(i int) error {
+// upload sends sound i to SPU RAM: blob is its upload blob, or nil to read
+// it from its bank.
+func (c *Cache) upload(i int, blob []byte) error {
 	e := &c.ents[i]
-	b, err := c.blob(e)
-	if err != nil {
-		return err
+	b := blob
+	if b == nil {
+		var err error
+		if b, err = c.blob(e); err != nil {
+			return err
+		}
 	}
 	if r := sysLoad(e.audID, b); r != 0 {
 		return ErrNoSpace
@@ -193,7 +200,10 @@ func (c *Cache) upload(i int) error {
 }
 
 // ensure makes the sound resident, evicting as needed.
-func (c *Cache) ensure(id SoundID) error {
+func (c *Cache) ensure(id SoundID) error { return c.ensureBlob(id, nil) }
+
+// ensureBlob is ensure with the sound's upload blob already read (or nil).
+func (c *Cache) ensureBlob(id SoundID, blob []byte) error {
 	if !ensure() {
 		return ErrNotInit
 	}
@@ -222,7 +232,7 @@ func (c *Cache) ensure(id SoundID) error {
 			c.evict++
 		}
 	}
-	return c.upload(int(id))
+	return c.upload(int(id), blob)
 }
 
 // compactNow uploads every resident sound again, packed, when none plays.
@@ -232,7 +242,8 @@ func (c *Cache) compactNow(now int64) bool {
 			return false
 		}
 	}
-	old := append([]int32(nil), c.stack...)
+	old := append(c.old[:0], c.stack...)
+	c.old = old
 	sysAdpcmInit()
 	c.stack = c.stack[:0]
 	c.live = 0
@@ -240,7 +251,7 @@ func (c *Cache) compactNow(now int64) bool {
 		c.ents[i].res = false
 	}
 	for _, si := range old {
-		if err := c.upload(int(si)); err != nil {
+		if err := c.upload(int(si), nil); err != nil {
 			break
 		}
 	}
@@ -248,8 +259,67 @@ func (c *Cache) compactNow(now int64) bool {
 	return true
 }
 
-// Preload uploads a sound now.
+// Preload uploads a sound now (the caller waits for the read).
 func (c *Cache) Preload(id SoundID) error { return c.ensure(id) }
+
+// PrefetchMax is the largest blob (bytes) Prefetch takes.
+const PrefetchMax = 64 << 10
+
+type prefetchState struct {
+	active bool
+	id     SoundID
+	n      int
+	buf    []byte
+}
+
+// Prefetch starts reading a sound from its bank without waiting for the
+// disc (fio's asynchronous read); PollPrefetch, called each frame, uploads
+// it when the read is done. It reports whether a read was started: not for
+// a sound already in SPU RAM, over PrefetchMax bytes (use Preload), not from
+// a bank, or while another prefetch is in flight.
+func (c *Cache) Prefetch(id SoundID) bool {
+	if id < 0 || int(id) >= len(c.ents) || c.pf.active || !ensure() {
+		return false
+	}
+	e := &c.ents[id]
+	if e.res || e.raw != nil || e.bank == nil {
+		return false
+	}
+	ent := e.bank.ix.Entry(e.idx)
+	n := int(ent.Size)
+	if n > PrefetchMax {
+		return false
+	}
+	if c.pf.buf == nil {
+		c.pf.buf = alignedBuf(PrefetchMax)
+	}
+	if e.bank.f.StartRead(c.pf.buf[:n], int64(ent.Off)) != nil {
+		return false
+	}
+	c.pf.active, c.pf.id, c.pf.n = true, id, n
+	return true
+}
+
+// PrefetchBusy reports whether a prefetch read is in flight.
+func (c *Cache) PrefetchBusy() bool { return c.pf.active }
+
+// PollPrefetch finishes a started Prefetch whose read is done: the sound
+// goes to SPU RAM (room is made like for Play). Call it once a frame.
+func (c *Cache) PollPrefetch() {
+	if !c.pf.active {
+		return
+	}
+	e := &c.ents[c.pf.id]
+	done, err := e.bank.f.ReadDone()
+	if !done {
+		return
+	}
+	c.pf.active = false
+	if err != nil || e.res {
+		return
+	}
+	c.ensureBlob(c.pf.id, c.pf.buf[:c.pf.n])
+}
 
 // Free drops a sound from SPU RAM (it stays registered).
 func (c *Cache) Free(id SoundID) {
