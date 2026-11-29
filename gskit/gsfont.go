@@ -20,6 +20,10 @@ type GSFont struct {
 	cellW  int
 	cellH  int
 	widths [256]int16
+	// first and last cell row with ink per glyph (-1: blank); a glyph is
+	// drawn from the row above the first to the row below the last, so the
+	// filter never reads the cell above (the overline on P).
+	top, bot [256]int8
 }
 
 // The FNT file: a 32-byte header (magic, texture width and height, PSM,
@@ -96,6 +100,18 @@ func (f *GSFont) measure(table []byte) {
 	for c := 0; c < 256; c++ {
 		cx, cy := (c%fntCells)*f.cellW, (c/fntCells)*f.cellH
 		last, started := -1, false
+		f.top[c], f.bot[c] = -1, -1
+		for y := 0; y < f.cellH; y++ {
+			for x := 0; x < f.cellW; x++ {
+				if i := (cy+y)*f.texW + cx + x; i < len(f.pixels) && f.pixels[i] != 0 {
+					if f.top[c] < 0 {
+						f.top[c] = int8(y)
+					}
+					f.bot[c] = int8(y)
+					break
+				}
+			}
+		}
 		for x := 0; x < f.cellW; x++ {
 			ink := false
 			for y := 0; y < f.cellH && !ink; y++ {
@@ -172,12 +188,17 @@ func FontPrintXY(g GSGlobal, font *GSFont, x, y float32, z int, sx, sy float32, 
 			continue
 		}
 		w := float32(font.widths[c])
-		u := float32((int(c) % fntCells) * font.cellW)
-		v := float32((int(c) / fntCells) * font.cellH)
-		PrimSpriteTexture3D(g, font.tex,
-			cx, cy, z, u, v,
-			cx+w*sx, cy+float32(font.cellH)*sy, z, u+w, v+float32(font.cellH),
-			color)
+		if t := font.top[c]; t >= 0 {
+			// rows t-1..bot+1 of the cell, kept inside it
+			r0 := max(int(t)-1, 0)
+			r1 := min(int(font.bot[c])+2, font.cellH)
+			u := float32((int(c) % fntCells) * font.cellW)
+			v := float32((int(c)/fntCells)*font.cellH + r0)
+			PrimSpriteTexture3D(g, font.tex,
+				cx, cy+float32(r0)*sy, z, u, v,
+				cx+w*sx, cy+float32(r1)*sy, z, u+w, v+float32(r1-r0),
+				color)
+		}
 		cx += w*sx + 1
 	}
 }

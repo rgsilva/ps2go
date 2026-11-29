@@ -13,3 +13,11 @@ var Arial []byte
 //go:align 16
 //go:embed pixel.fnt
 var Pixel []byte
+
+// UI is Liberation Sans Bold 14 px (SIL OFL 1.1) with the same 16x16 cell
+// layout, made by rops2/tools/mkuifont.py; draw it at scale 1 for crisp
+// text.
+//
+//go:align 16
+//go:embed ui.fnt
+var UI []byte
