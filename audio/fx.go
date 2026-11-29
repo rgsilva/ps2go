@@ -1,0 +1,360 @@
+package audio
+
+import (
+	"math"
+
+	"github.com/rgsilva/ps2go/audio/snd"
+)
+
+// SoundID names a sound registered in a Cache.
+type SoundID int32
+
+// NoSound is the zero SoundID's invalid sibling.
+const NoSound SoundID = -1
+
+// A Voice is a playing effect.
+type Voice struct {
+	ch     int8
+	serial uint32
+}
+
+// Valid reports whether the sound was started.
+func (v Voice) Valid() bool { return v.serial != 0 }
+
+type entry struct {
+	name    string
+	bank    *Bank
+	idx     int
+	raw     []byte
+	size    int // bytes in SPU RAM
+	durUS   int64
+	loop    bool
+	res     bool
+	addr    int
+	lastUse uint64
+	busyEnd int64
+	audID   int
+}
+
+type voiceState struct {
+	end    int64
+	serial uint32
+	ent    int32
+}
+
+// A Cache holds effect samples in SPU RAM under a byte budget. A sound is
+// registered once (no upload) and uploaded when first played or preloaded;
+// when room is needed the least recently used sounds that are not playing
+// are dropped. audsrv frees SPU RAM only from the end of its list, so freed
+// samples in the middle leave holes: when a sound does not fit for that
+// reason and nothing is playing the cache uploads its sounds again, packed
+// (counted as a compaction, which also cuts every voice).
+//
+// Use one Cache per program. Sounds that loop are not supported (audsrv has
+// no key-off for a voice).
+type Cache struct {
+	budget                  int
+	ents                    []entry
+	stack                   []int32 // resident entries in upload order, as audsrv's list
+	live                    int
+	tick                    uint64
+	serial                  uint32
+	voices                  [24]voiceState
+	nextAud                 int
+	evict, compact, dropped int
+	gen                     int
+}
+
+var theCache *Cache
+
+// NewCache makes a cache of at most budget bytes of SPU RAM (0 = all
+// SPUCapacity).
+func NewCache(budget int) *Cache {
+	if budget <= 0 || budget > SPUCapacity {
+		budget = SPUCapacity
+	}
+	c := &Cache{budget: budget, nextAud: 1, gen: -1}
+	theCache = c
+	return c
+}
+
+func cacheReboot() {
+	if theCache != nil {
+		theCache.reset()
+	}
+}
+
+// reset forgets what is in SPU RAM (after audsrv started again).
+func (c *Cache) reset() {
+	for i := range c.ents {
+		c.ents[i].res = false
+		c.ents[i].busyEnd = 0
+	}
+	c.stack = c.stack[:0]
+	c.live = 0
+	for i := range c.voices {
+		c.voices[i] = voiceState{}
+	}
+}
+
+func (c *Cache) top() int {
+	if n := len(c.stack); n > 0 {
+		e := &c.ents[c.stack[n-1]]
+		return e.addr + e.size - spuBase
+	}
+	return 0
+}
+
+// Register adds the sound called name from bank (no upload). It returns
+// NoSound when the bank lacks it.
+func (c *Cache) Register(b *Bank, name string) SoundID {
+	i := b.Find(name)
+	if i < 0 {
+		return NoSound
+	}
+	for j := range c.ents {
+		if c.ents[j].bank == b && c.ents[j].idx == i {
+			return SoundID(j)
+		}
+	}
+	e := b.ix.Entry(i)
+	c.ents = append(c.ents, entry{name: b.Name(i), bank: b, idx: i, size: int(e.Size) - snd.BlobHeader,
+		durUS: int64(e.Frames)*1000000/int64(e.Rate) + 8000, loop: e.Loop, audID: c.nextAud})
+	c.nextAud++
+	return SoundID(len(c.ents) - 1)
+}
+
+// AddBlob registers a sound given as an upload blob (snd.Blob).
+func (c *Cache) AddBlob(name string, blob []byte, rate, frames int) SoundID {
+	raw := alignedBuf(len(blob))
+	copy(raw, blob)
+	c.ents = append(c.ents, entry{name: name, raw: raw, size: len(blob) - snd.BlobHeader,
+		durUS: int64(frames)*1000000/int64(rate) + 8000, audID: c.nextAud})
+	c.nextAud++
+	return SoundID(len(c.ents) - 1)
+}
+
+// Name returns the name of a registered sound.
+func (c *Cache) Name(id SoundID) string { return c.ents[id].name }
+
+// Resident reports whether the sound is in SPU RAM.
+func (c *Cache) Resident(id SoundID) bool { return c.ents[id].res }
+
+func (c *Cache) blob(e *entry) ([]byte, error) {
+	if e.raw != nil {
+		return e.raw, nil
+	}
+	return e.bank.read(e.idx)
+}
+
+func (c *Cache) busy(e *entry, now int64) bool { return e.res && e.busyEnd > now }
+
+func (c *Cache) lru(now int64) int {
+	best := -1
+	for _, si := range c.stack {
+		e := &c.ents[si]
+		if c.busy(e, now) {
+			continue
+		}
+		if best < 0 || e.lastUse < c.ents[best].lastUse {
+			best = int(si)
+		}
+	}
+	return best
+}
+
+func (c *Cache) drop(i int) {
+	e := &c.ents[i]
+	sysFree(e.audID)
+	for k, si := range c.stack {
+		if int(si) == i {
+			c.stack = append(c.stack[:k], c.stack[k+1:]...)
+			break
+		}
+	}
+	e.res = false
+	c.live -= e.size
+}
+
+func (c *Cache) upload(i int) error {
+	e := &c.ents[i]
+	b, err := c.blob(e)
+	if err != nil {
+		return err
+	}
+	if r := sysLoad(e.audID, b); r != 0 {
+		return ErrNoSpace
+	}
+	e.addr = spuBase + c.top()
+	e.res = true
+	c.stack = append(c.stack, int32(i))
+	c.live += e.size
+	return nil
+}
+
+// ensure makes the sound resident, evicting as needed.
+func (c *Cache) ensure(id SoundID) error {
+	if !ensure() {
+		return ErrNotInit
+	}
+	e := &c.ents[id]
+	c.tick++
+	e.lastUse = c.tick
+	if e.res {
+		return nil
+	}
+	now := sysNowUS()
+	for c.live+e.size > c.budget {
+		v := c.lru(now)
+		if v < 0 {
+			return ErrNoSpace
+		}
+		c.drop(v)
+		c.evict++
+	}
+	if c.top()+e.size > SPUCapacity && !c.compactNow(now) {
+		for c.top()+e.size > SPUCapacity {
+			v := c.lru(now)
+			if v < 0 {
+				return ErrNoSpace
+			}
+			c.drop(v)
+			c.evict++
+		}
+	}
+	return c.upload(int(id))
+}
+
+// compactNow uploads every resident sound again, packed, when none plays.
+func (c *Cache) compactNow(now int64) bool {
+	for _, si := range c.stack {
+		if c.busy(&c.ents[si], now) {
+			return false
+		}
+	}
+	old := append([]int32(nil), c.stack...)
+	sysAdpcmInit()
+	c.stack = c.stack[:0]
+	c.live = 0
+	for i := range c.ents {
+		c.ents[i].res = false
+	}
+	for _, si := range old {
+		if err := c.upload(int(si)); err != nil {
+			break
+		}
+	}
+	c.compact++
+	return true
+}
+
+// Preload uploads a sound now.
+func (c *Cache) Preload(id SoundID) error { return c.ensure(id) }
+
+// Free drops a sound from SPU RAM (it stays registered).
+func (c *Cache) Free(id SoundID) {
+	e := &c.ents[id]
+	if e.res {
+		c.drop(int(id))
+	}
+}
+
+// Pan law: constant power, 33 steps.
+var panL, panR [33]int32
+
+func init() {
+	for i := range panL {
+		th := float64(i) * math.Pi / 64
+		panL[i] = int32(math.Cos(th)*16383 + 0.5)
+		panR[i] = int32(math.Sin(th)*16383 + 0.5)
+	}
+}
+
+// Play starts a sound at volume vol (0..1) and pan (-1 left .. 1 right). The
+// returned Voice is invalid when the sound was dropped (no free voice, no
+// room, or the audio is not running).
+func (c *Cache) Play(id SoundID, vol, pan float32) Voice {
+	if id < 0 || int(id) >= len(c.ents) {
+		return Voice{}
+	}
+	if err := c.ensure(id); err != nil {
+		c.dropped++
+		return Voice{}
+	}
+	e := &c.ents[id]
+	now := sysNowUS()
+	v := vol * master * fxVol
+	if v > 1 {
+		v = 1
+	}
+	pi := int((clampPan(pan)+1)*16 + 0.5)
+	l := int(float32(panL[pi]) * v)
+	r := int(float32(panR[pi]) * v)
+	for try := 0; try < 4; try++ {
+		ch := -1
+		for i := firstVoice; i < firstVoice+Voices; i++ {
+			if c.voices[i].end <= now && (ch < 0 || c.voices[i].end < c.voices[ch].end) {
+				ch = i
+			}
+		}
+		if ch < 0 {
+			break
+		}
+		sysVoiceVol(ch, l, r)
+		if got := sysPlay(ch, e.audID); got >= 0 {
+			c.serial++
+			c.voices[ch] = voiceState{end: now + e.durUS, serial: c.serial, ent: int32(id)}
+			if end := now + e.durUS; end > e.busyEnd {
+				e.busyEnd = end
+			}
+			return Voice{ch: int8(ch), serial: c.serial}
+		}
+		c.voices[ch].end = now + 50000
+	}
+	c.dropped++
+	return Voice{}
+}
+
+func clampPan(p float32) float32 {
+	if p < -1 {
+		return -1
+	}
+	if p > 1 {
+		return 1
+	}
+	return p
+}
+
+// Stop silences a voice (it keeps its voice until the sample's end).
+func (c *Cache) Stop(v Voice) {
+	if v.Valid() && c.voices[v.ch].serial == v.serial {
+		sysVoiceVol(int(v.ch), 0, 0)
+	}
+}
+
+// SetVoice changes a playing voice's volume and pan.
+func (c *Cache) SetVoice(v Voice, vol, pan float32) {
+	if !v.Valid() || c.voices[v.ch].serial != v.serial {
+		return
+	}
+	x := vol * master * fxVol
+	pi := int((clampPan(pan)+1)*16 + 0.5)
+	sysVoiceVol(int(v.ch), int(float32(panL[pi])*x), int(float32(panR[pi])*x))
+}
+
+func fillCacheStats(s *Stats) {
+	c := theCache
+	if c == nil {
+		return
+	}
+	now := sysNowUS()
+	for i := firstVoice; i < firstVoice+Voices; i++ {
+		if c.voices[i].end > now {
+			s.VoicesBusy++
+		}
+	}
+	s.SPUUsed, s.SPUTop = c.live, c.top()
+	s.Evictions, s.Compactions, s.Dropped = c.evict, c.compact, c.dropped
+}
+
+var _ = snd.BlobHeader

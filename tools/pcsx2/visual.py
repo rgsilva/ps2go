@@ -60,6 +60,17 @@ PAD2_KEYS = {
     "l1": "r", "r1": "u",
 }
 SCREENSHOT_KEY = "F8"  # [Hotkeys] Screenshot
+CAPTURE_KEY = "F10"    # [Hotkeys] ToggleVideoCapture
+
+# PCSX2's video capture with the SPU2 output in it: H.264 video and 16-bit PCM
+# audio in a Matroska file (the bundled FFmpeg has no AAC).
+CAPTURE_OVERRIDES = {
+    ("EmuCore/GS", "EnableVideoCapture"): "true",
+    ("EmuCore/GS", "EnableAudioCapture"): "true",
+    ("EmuCore/GS", "CaptureContainer"): "mkv",
+    ("EmuCore/GS", "VideoCaptureCodec"): "libx264",
+    ("EmuCore/GS", "AudioCaptureCodec"): "pcm_s16le",
+}
 
 
 # PCSX2 settings for network runs: DEV9 ethernet through the "Sockets"
@@ -327,14 +338,24 @@ class Keyboard:
                 self.press("Escape")
 
     def press(self, keysym, hold=0.1):
-        code = self.x11.XKeysymToKeycode(self.dpy, self.x11.XStringToKeysym(keysym.encode()))
-        if code == 0:
-            raise ValueError(f"unknown key {keysym!r}")
-        self.xtst.XTestFakeKeyEvent(self.dpy, code, 1, 0)
-        self.x11.XFlush(self.dpy)
+        """Holds one key, or a list of keys pressed in order 50 ms apart
+        (a chord: the first ones act as modifiers), then releases them."""
+        syms = keysym if isinstance(keysym, (list, tuple)) else [keysym]
+        codes = []
+        for k in syms:
+            code = self.x11.XKeysymToKeycode(self.dpy, self.x11.XStringToKeysym(k.encode()))
+            if code == 0:
+                raise ValueError(f"unknown key {k!r}")
+            codes.append(code)
+        for i, code in enumerate(codes):
+            if i:
+                time.sleep(0.05)
+            self.xtst.XTestFakeKeyEvent(self.dpy, code, 1, 0)
+            self.x11.XFlush(self.dpy)
         time.sleep(hold)
-        self.xtst.XTestFakeKeyEvent(self.dpy, code, 0, 0)
-        self.x11.XFlush(self.dpy)
+        for code in reversed(codes):
+            self.xtst.XTestFakeKeyEvent(self.dpy, code, 0, 0)
+            self.x11.XFlush(self.dpy)
         time.sleep(0.05)  # released for a few frames before the next press
 
 
@@ -477,11 +498,11 @@ def parse_steps(path):
             if not line:
                 continue
             op, *args = line.split()
-            if op not in ("until", "sleep", "pad", "pad2", "key", "shot"):
+            if op not in ("until", "sleep", "pad", "pad2", "key", "shot", "audio"):
                 raise ValueError(f"{path}:{n}: unknown step {op!r}")
             if op == "until":
                 args = [" ".join(args)]
-            if op == "pad" and args and args[0] not in PAD_KEYS:
+            if op == "pad" and args and any(k not in PAD_KEYS for k in args[0].split("+")):
                 raise ValueError(f"{path}:{n}: unknown button {args[0]!r} (one of {', '.join(PAD_KEYS)})")
             if op == "pad2" and args and args[0] not in PAD2_KEYS:
                 raise ValueError(f"{path}:{n}: unknown button {args[0]!r} (one of {', '.join(PAD2_KEYS)})")

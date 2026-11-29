@@ -1,0 +1,6 @@
+# check-audio: the recording runs from the first marker to the last.
+until AUDIOTEST init ok
+audio start
+until AUDIOTEST PASS
+sleep 1
+audio stop

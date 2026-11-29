@@ -1,0 +1,131 @@
+package audio
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/rgsilva/ps2go/audio/snd"
+)
+
+// pump runs Update with the output consuming everything the ring holds and
+// returns what it carried.
+func pump(t *testing.T, frames int) []int16 {
+	t.Helper()
+	var out []int16
+	mask := uint32(1)<<uint(ringLog2) - 1
+	for len(out) < frames*2 {
+		fake.now += 16000
+		before := fake.wr
+		Update()
+		for p := before; p != fake.wr; p++ {
+			k := (p & mask) * 2
+			out = append(out, fake.ring[k], fake.ring[k+1])
+		}
+		fake.rd = fake.wr
+		if fake.wr == before && fake.now > 100000000 {
+			t.Fatal("music produced nothing")
+		}
+	}
+	return out[:frames*2]
+}
+
+func writeTone(t *testing.T, dir, name string, f0 float64, ch, frames int) []int16 {
+	pcm := make([]int16, frames*ch)
+	tone := snd.Tone(f0, 22050, frames, 9000)
+	for i := 0; i < frames; i++ {
+		for c := 0; c < ch; c++ {
+			pcm[i*ch+c] = tone[i] / int16(c+1)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), snd.EncodeMusic(pcm, ch, 22050, 0), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return pcm
+}
+
+// decodeLoop returns n frames (stereo) of the file's stream, looping.
+func decodeLoop(path string, n int) []int16 {
+	b, _ := os.ReadFile(path)
+	info, _ := snd.ParseMusic(b)
+	var out []int16
+	var d [2]snd.Decoder
+	var l, r [28]int16
+	for len(out) < n*2 {
+		d = [2]snd.Decoder{}
+		for g := 0; g < info.Groups && len(out) < n*2; g++ {
+			o := info.DataOff + g*info.GroupBytes()
+			d[0].Block(b[o:], l[:])
+			if info.Channels == 2 {
+				d[1].Block(b[o+16:], r[:])
+			} else {
+				r = l
+			}
+			for i := 0; i < 28; i++ {
+				out = append(out, l[i], r[i])
+			}
+		}
+	}
+	return out[:n*2]
+}
+
+func TestMusicLoopsSeamlessly(t *testing.T) {
+	dir := t.TempDir()
+	writeTone(t, dir, "a.mus", 441, 1, 28*100) // 2800 frames: loops many times in 40000
+	writeTone(t, dir, "b.mus", 735, 2, 28*300)
+	inited, bootGen = false, -1
+	if err := Init(Config{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := PlayMusic("host:"+filepath.Join(dir, "a.mus"), 0); err != nil {
+		t.Fatal(err)
+	}
+	got := pump(t, 40000)
+	want := decodeLoop(filepath.Join(dir, "a.mus"), 40000)
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("sample %d (frame %d, loop %d): got %d want %d", i, i/2, i/2/2800, got[i], want[i])
+		}
+	}
+	// Crossfade to B: afterwards the stream is B's own.
+	if err := CrossfadeMusic("host:"+filepath.Join(dir, "b.mus"), 500); err != nil {
+		t.Fatal(err)
+	}
+	pump(t, 22050)
+	tail := pump(t, 9000)
+	wantB := decodeLoop(filepath.Join(dir, "b.mus"), 400000)
+	// Find where the tail sits in B's stream (its phase is not known).
+	found := false
+	for off := 0; off < 8400*2 && !found; off += 2 {
+		ok := true
+		for i := 0; i < 400 && ok; i++ {
+			ok = tail[i] == wantB[(off+i)%len(wantB)]
+		}
+		found = ok
+	}
+	if !found {
+		t.Fatal("after the crossfade the output is not B")
+	}
+	StopMusic(100)
+	for i := 0; i < 60; i++ {
+		fake.now += 16000
+		fake.rd = fake.wr
+		Update()
+	}
+	if MusicPlaying() {
+		t.Fatal("music still on after the fade out")
+	}
+}
+
+func TestMusicRejectsOtherRate(t *testing.T) {
+	dir := t.TempDir()
+	pcm := make([]int16, 28*10)
+	os.WriteFile(filepath.Join(dir, "x.mus"), snd.EncodeMusic(pcm, 1, 11025, 0), 0o644)
+	inited, bootGen = false, -1
+	if err := Init(Config{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := PlayMusic("host:"+filepath.Join(dir, "x.mus"), 0); err != ErrRate {
+		t.Fatalf("got %v", err)
+	}
+}

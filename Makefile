@@ -6,7 +6,7 @@ include ps2.mk
 BUILD = build
 SOURCES := $(shell find . \( -name '*.go' -o -name '*.c' -o -name '*.fnt' \) -not -path './$(BUILD)/*')
 
-.PHONY: all check check-padtest check-nettest check-mctest irx run-smoke
+.PHONY: all check check-padtest check-nettest check-mctest check-audio irx run-smoke audiotest-data
 .DELETE_ON_ERROR:
 
 all: $(BUILD)/smoke.elf
@@ -26,6 +26,33 @@ $(BUILD)/mctest.elf: $(SOURCES) $(PS2GO_IRX) Makefile ps2.mk
 # (PCSX2's Mcd001.ps2).
 check-mctest: $(BUILD)/mctest.elf
 	$(PS2TEST) --until 'MCTEST PASS' --timeout 60 $<
+
+$(BUILD)/audiotest.elf: $(SOURCES) $(PS2GO_IRX) Makefile ps2.mk
+	$(call ps2go_build,$@,./examples/audiotest)
+
+# Tones and loops for audiotest, next to the ELF (host: is its directory).
+audiotest-data: $(BUILD)/mus_a.mus
+$(BUILD)/mus_a.mus: tools/mkaudiotest/main.go audio/snd/*.go
+	$(Q)go run ./tools/mkaudiotest $(BUILD)
+
+$(BUILD)/audiotest.iso: $(BUILD)/audiotest.elf $(BUILD)/mus_a.mus
+	$(MKISO) -x $(BUILD)/sfx.snd -x $(BUILD)/mus_a.mus -x $(BUILD)/mus_b.mus $@ $<
+
+# audio: SPU2 output recorded by PCSX2 (video capture with audio) while
+# audiotest runs, then analysed (tones, pan, volume, loop seam, crossfade,
+# stall, fade out). Own instance: PINE slot 28012 unless AUDIO_SLOT is set.
+AUDIO_SLOT ?= 28012
+check-audio: $(BUILD)/audiotest.elf $(BUILD)/audiotest.iso tests/audiotest.steps tools/pcsx2/audiocheck.py
+	@go test ./audio/... && \
+	  $(PS2TEST) --pine-slot $(AUDIO_SLOT) --timeout 90 --log $(BUILD)/audiotest.log --visual tests/audiotest.steps --capture $(BUILD)/audiotest $< && \
+	  grep -aq 'AUDIOTEST PASS' $(BUILD)/audiotest.log && \
+	  ! grep -a 'AUDIOTEST FAIL' $(BUILD)/audiotest.log && \
+	  $(PYTHON) tools/pcsx2/audiocheck.py --profile audiotest $(BUILD)/audiotest.wav && \
+	  $(PS2TEST) --pine-slot $(AUDIO_SLOT) --timeout 120 --log $(BUILD)/audiotest-iso.log --visual tests/audiotest.steps --capture $(BUILD)/audiotest-iso --elf $< $(BUILD)/audiotest.iso && \
+	  grep -aq 'AUDIOTEST source cdrom0:' $(BUILD)/audiotest-iso.log && grep -aq 'AUDIOTEST PASS' $(BUILD)/audiotest-iso.log && \
+	  $(PYTHON) tools/pcsx2/audiocheck.py --profile audiotest $(BUILD)/audiotest-iso.wav && \
+	  grep -a 'AUDIOTEST \(stall\|stats\|voices\)' $(BUILD)/audiotest.log | sed 's/^\[ *[0-9.]*\] //' && echo "check audio: ok" \
+	  || { echo "check audio: FAIL"; exit 1; }
 
 $(BUILD)/fiotest.elf: $(SOURCES) $(PS2GO_IRX) Makefile ps2.mk
 	$(call ps2go_build,$@,./examples/fiotest)
@@ -63,7 +90,7 @@ check-padtest: $(BUILD)/padtest.elf tests/padtest.steps
 	  grep -q "PADTEST analog $$rest" $$l && echo "check padtest: ok" \
 	  || { echo "check padtest: FAIL"; grep PADTEST $$l; exit 1; }
 
-check: $(BUILD)/smoke.elf $(BUILD)/fiotest.elf $(BUILD)/fiotest.dat $(BUILD)/fiotest.iso check-padtest check-mctest
+check: check-audio $(BUILD)/smoke.elf $(BUILD)/fiotest.elf $(BUILD)/fiotest.dat $(BUILD)/fiotest.iso check-padtest check-mctest
 	go test ./tls13 ./fio
 	$(PS2TEST) --until 'Smoke start' --timeout 30 $<
 	$(PS2TEST) --until 'FIOTEST PASS' --timeout 60 $(BUILD)/fiotest.elf

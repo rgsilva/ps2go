@@ -22,6 +22,7 @@ func (g GSGlobal) DoubleBuffering() bool { return g.native.DoubleBuffering != 0 
 func (g GSGlobal) ZBuffering() bool      { return g.native.ZBuffering != 0 }
 func (g GSGlobal) PrimAlphaEnable() bool { return g.native.PrimAlphaEnable != 0 }
 func (g GSGlobal) PrimAlpha() uint64     { return uint64(g.native.PrimAlpha) }
+func (g GSGlobal) ZBuffer() uint32       { return uint32(g.native.ZBuffer) }
 
 // The mode settings take effect at InitScreen.
 func (g GSGlobal) SetWidth(w int)            { g.native.Width = C.int(w) }

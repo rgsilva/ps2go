@@ -104,6 +104,8 @@ const (
 	regTEX0    = 0x06
 	regCLAMP   = 0x08
 	regTEX1    = 0x14
+	regALPHA1  = 0x42
+	regZBUF1   = 0x4E
 	primTri    = 3
 	primStrip  = 4
 	primShaded = 1<<3 | 1<<4 // IIP, TME
@@ -527,6 +529,39 @@ func (r *Renderer) Quad(tex *gskit.GSTexture, v *[4]ScreenVertex, blend bool) bo
 	r.Stats.Prims += 2
 	r.Stats.Bytes += int(p - start)
 	r.n = int(p-r.base) / 8
+	return true
+}
+
+// SetAlpha writes the ALPHA register (gskit.GS_SETREG_ALPHA) into the
+// frame's packets: the blend equation of the primitives drawn after it,
+// in order with the meshes and quads. gsKit's own primitives keep using
+// the register as left: set gskit's value back when done.
+func (r *Renderer) SetAlpha(alpha uint64) bool { return r.ad(regALPHA1, alpha) }
+
+// SetZWrite turns Z buffer writes on or off for the primitives after it
+// (the test stays as set): translucent layers are drawn tested but not
+// written. Turn it back on when done.
+func (r *Renderer) SetZWrite(on bool) bool {
+	z := uint64(r.gs.ZBuffer()/8192) | uint64(r.gs.PSMZ()&0xF)<<24
+	if !on {
+		z |= 1 << 32
+	}
+	return r.ad(regZBUF1, z)
+}
+
+// ad writes one register as A+D data.
+func (r *Renderer) ad(reg, v uint64) bool {
+	if r.n+4 > r.words {
+		r.Stats.Overflow++
+		return false
+	}
+	p := r.base + uintptr(r.n*8)
+	put(p, adTag(1))
+	put(p+8, 0x0E)
+	put(p+16, v)
+	put(p+24, reg)
+	r.n += 4
+	r.Stats.Bytes += 32
 	return true
 }
 

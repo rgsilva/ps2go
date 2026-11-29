@@ -39,4 +39,15 @@ var (
 	//go:align 16
 	//go:embed ps2ips.irx
 	Ps2ips []byte
+
+	// Sound, in load order: the SPU2 driver (the open source libsd) and the
+	// audio server on top of it (needs the ROM's cdvdman, which every IOP
+	// reset leaves loaded).
+
+	//go:align 16
+	//go:embed libsd.irx
+	Libsd []byte
+	//go:align 16
+	//go:embed audsrv.irx
+	Audsrv []byte
 )

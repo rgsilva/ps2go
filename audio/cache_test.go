@@ -1,0 +1,110 @@
+package audio
+
+import (
+	"testing"
+
+	"github.com/rgsilva/ps2go/audio/snd"
+)
+
+func blobOf(n int) []byte {
+	return snd.Blob(snd.Sound{Name: "x.wav", Rate: 22050, PCM: make([]int16, n)})
+}
+
+func setup(t *testing.T, budget int) *Cache {
+	fake.list, fake.plays, fake.now = nil, nil, 1000000
+	fake.busy = [24]bool{}
+	inited, bootGen = false, -1
+	if err := Init(Config{}); err != nil {
+		t.Fatal(err)
+	}
+	return NewCache(budget)
+}
+
+func TestEvictLRU(t *testing.T) {
+	c := setup(t, 3*(len(blobOf(28*64))))
+	ids := make([]SoundID, 5)
+	for i := range ids {
+		ids[i] = c.AddBlob("s", blobOf(28*64), 22050, 28*64)
+	}
+	for i := 0; i < 3; i++ {
+		if err := c.Preload(ids[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.Preload(ids[0]) // 1 is now the least recently used
+	if err := c.Preload(ids[3]); err != nil {
+		t.Fatal(err)
+	}
+	if c.Resident(ids[1]) || !c.Resident(ids[0]) || !c.Resident(ids[2]) || !c.Resident(ids[3]) {
+		t.Fatal("wrong victim")
+	}
+	if c.evict != 1 {
+		t.Fatalf("evictions %d", c.evict)
+	}
+}
+
+func TestPlayingIsPinned(t *testing.T) {
+	c := setup(t, 2*len(blobOf(28*64)))
+	a := c.AddBlob("a", blobOf(28*64), 22050, 28*64)
+	b := c.AddBlob("b", blobOf(28*64), 22050, 28*64)
+	d := c.AddBlob("d", blobOf(28*64), 22050, 28*64)
+	if !c.Play(a, 1, 0).Valid() || !c.Play(b, 1, 0).Valid() {
+		t.Fatal("play failed")
+	}
+	// Both play: nothing can be evicted for d.
+	if c.Play(d, 1, 0).Valid() {
+		t.Fatal("d played over pinned sounds")
+	}
+	fake.now += 2000000
+	if !c.Play(d, 1, 0).Valid() {
+		t.Fatal("d did not play after the others ended")
+	}
+}
+
+func TestCompaction(t *testing.T) {
+	big := 28 * 38000
+	c := setup(t, 0)
+	ids := make([]SoundID, 4)
+	for i := range ids {
+		ids[i] = c.AddBlob("s", blobOf(big), 22050, big)
+	}
+	for i := 0; i < 3; i++ {
+		if err := c.Preload(ids[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.Free(ids[0]) // a hole at the start: audsrv keeps the space
+	n := c.AddBlob("n", blobOf(big), 22050, big)
+	if err := c.Preload(n); err != nil {
+		t.Fatal(err)
+	}
+	if c.compact != 1 || fake.adpcmInit != 1 {
+		t.Fatalf("compactions %d inits %d", c.compact, fake.adpcmInit)
+	}
+	if !c.Resident(ids[1]) || !c.Resident(ids[2]) || !c.Resident(n) {
+		t.Fatal("sounds lost in compaction")
+	}
+}
+
+func TestVoicesAndPan(t *testing.T) {
+	c := setup(t, 0)
+	id := c.AddBlob("a", blobOf(28*2000), 22050, 28*2000)
+	n := 0
+	for i := 0; i < 30; i++ {
+		if c.Play(id, 1, -1).Valid() {
+			n++
+		}
+	}
+	if n != Voices {
+		t.Fatalf("%d voices, want %d", n, Voices)
+	}
+	if fake.vols[1][0] < 16000 || fake.vols[1][1] > 100 {
+		t.Fatalf("hard left volumes %v", fake.vols[1])
+	}
+	c.Play(id, 1, 0)
+	fake.now += 10000000
+	v := c.Play(id, 1, 0)
+	if !v.Valid() || fake.vols[v.ch][0] != fake.vols[v.ch][1] {
+		t.Fatalf("center %v", fake.vols[v.ch])
+	}
+}

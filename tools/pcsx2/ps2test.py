@@ -21,6 +21,7 @@ of 16x16 cells.
 import argparse
 import os
 import re
+import shutil
 import signal
 import socket
 import struct
@@ -160,6 +161,7 @@ class Steps:
         self.deadline = None
         self.failures = []
         self.shots = 0
+        self.capturing = False
         self.known = set(os.listdir(snaps))
 
     def where(self):
@@ -196,8 +198,13 @@ class Steps:
                 self.deadline = None
             elif op in ("pad", "pad2", "key"):
                 keys = {"pad": self.v.PAD_KEYS, "pad2": self.v.PAD2_KEYS}.get(op)
-                self.press(keys[args[0]] if keys else args[0], float(args[1]) if len(args) > 1 else 0.1)
+                sym = [keys[k] for k in args[0].split("+")] if keys else args[0]
+                self.press(sym, float(args[1]) if len(args) > 1 else 0.1)
                 self.say(f"  {op} {args[0]}")
+            elif op == "audio":
+                self.press(self.v.CAPTURE_KEY)
+                self.capturing = args[0] == "start"
+                self.say(f"  audio {args[0]} (wall clock {time.time():.3f})")
             elif op == "shot":
                 self.shot(args[0], float(args[1]) if len(args) > 1 else self.v.DEFAULT_TOLERANCE)
             self.i += 1
@@ -286,6 +293,11 @@ def main():
     ap.add_argument("--net", action="store_true",
                     help="enable the emulated ethernet (DEV9, PCSX2's Sockets backend: DHCP, TCP/UDP through the host)")
     ap.add_argument("--pine-slot", type=int, default=28011, help="PINE slot of the PCSX2 instance (default 28011)")
+    ap.add_argument("--capture", metavar="PREFIX",
+                    help="with --visual: record the emulator's video and SPU2 audio (PCSX2's own capture, in sync) "
+                         "between the steps `audio start` and `audio stop`; writes PREFIX.mkv and PREFIX.wav (48 kHz stereo)")
+    ap.add_argument("--ini", action="append", default=[], metavar="SECTION.KEY=VALUE",
+                    help="extra PCSX2 ini override (repeatable), e.g. EmuCore/GS.VideoCaptureCodec=mpeg4")
     ap.add_argument("-q", "--quiet", action="store_true", help="only print the verdict line")
     args = ap.parse_args()
 
@@ -329,6 +341,12 @@ def main():
     if steps is not None:
         name.append("visual")
         overrides.update(visual.INI_OVERRIDES)
+    if args.capture:
+        overrides.update(visual.CAPTURE_OVERRIDES)
+    for item in args.ini:
+        k, v = item.split("=", 1)
+        sec, key = k.rsplit(".", 1)
+        overrides[(sec, key)] = v
     if args.net:
         name.append("net")
         overrides.update(visual.net_overrides())
@@ -366,6 +384,8 @@ def main():
         os.remove(log)
     # A disc image boots through the BIOS (fast boot skips its browser).
     boot = ["-slowboot" if args.slowboot else "-fastboot", elf] if disc else ["-elf", elf]
+    vdir = os.path.join(datadir, "PCSX2", "videos")
+    old_videos = set(os.listdir(vdir)) if os.path.isdir(vdir) else set()
     proc = subprocess.Popen([binary, "-datapath", datadir, "-batch", "-nogui", "-logfile", log] + boot,
                             env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     pine = None
@@ -455,6 +475,12 @@ def main():
                 block = read_block(pine, block_addr) or block
             except (OSError, RuntimeError):
                 pass
+        if runner and runner.capturing:
+            try:
+                runner.press(runner.v.CAPTURE_KEY)
+                time.sleep(1.5)
+            except (OSError, RuntimeError, ValueError):
+                pass
     finally:
         # Close PINE first: PCSX2's graceful shutdown waits for the client.
         if pine:
@@ -465,6 +491,16 @@ def main():
             helpers.stop()
         if not args.log and os.path.exists(log) and verdict in ("PASS", None):
             os.remove(log)
+    if args.capture:
+        got = sorted(f for f in (os.listdir(vdir) if os.path.isdir(vdir) else []) if f not in old_videos and f.endswith(".mkv"))
+        if got:
+            os.makedirs(os.path.dirname(os.path.abspath(args.capture)), exist_ok=True)
+            shutil.move(os.path.join(vdir, got[-1]), args.capture + ".mkv")
+            r = subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", args.capture + ".mkv", "-vn",
+                                "-c:a", "pcm_s16le", args.capture + ".wav"], stdin=subprocess.DEVNULL)
+            say(f"  capture: {args.capture}.mkv" + (f", {args.capture}.wav" if r.returncode == 0 else " (no audio extracted)"))
+        else:
+            say("  capture: PCSX2 wrote no file (missing `audio start`/`audio stop` steps?)")
     elapsed = time.time() - t0
     if block:
         say(f"  final stats: state={block['state']} passed={block['passed']} failed={block['failed']} xfailed={block['xfailed']} "
