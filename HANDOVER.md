@@ -72,3 +72,10 @@ their own copy in the demos repository.
 `export GOENV_VERSION=1.25.10`, `config.mk` (untracked) sets `PS2DEV` and
 `TINYGO`. The link needs the `ps2dev/ps2dev:v2.0.0` Docker image (pulled
 2026-11-28). See `~/dev/ps2go.md` and `~/dev/ps2go/NOTES.md`.
+
+## Added for RO-PS2 M1 (2026-11-29)
+
+- `gskit`: `UploadCLUT` (palette alone into
+  VRAM), `GSTexture.SetPaletteVRAM` and `Alias` (pages share one CLUT, or
+  one page drawn with several palettes), `VRAMSize`/`VRAMFree`,
+  `FlushDCache`.

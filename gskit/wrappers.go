@@ -105,3 +105,9 @@ func PrimQuadGouraud(g GSGlobal, x1, y1, x2, y2, x3, y3, x4, y4 float32, z int, 
 func SetScissor(g GSGlobal, x1, y1, x2, y2 int) {
 	C.gsKit_set_scissor(g.toNative(), C.ulonglong(uint64(x1)|uint64(x2)<<16|uint64(y1)<<32|uint64(y2)<<48))
 }
+
+// VRAMSize is the GS memory size.
+const VRAMSize = 4 * 1024 * 1024
+
+// VRAMFree returns the bytes above the allocator's position.
+func VRAMFree(g GSGlobal) int { return VRAMSize - int(g.native.CurrentPointer) }

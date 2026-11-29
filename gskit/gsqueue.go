@@ -4,6 +4,7 @@ package gskit
 #define _EE
 #include <gsKit.h>
 #include <dmaKit.h>
+#include <kernel.h>
 #include <gsInline.h>
 
 static void ps2go_queue_ref(GSGLOBAL *gs, unsigned int addr, int qwc) {
@@ -11,6 +12,8 @@ static void ps2go_queue_ref(GSGLOBAL *gs, unsigned int addr, int qwc) {
 	p[0] = DMA_TAG(qwc, 0, DMA_REF, 0, addr, 0);
 	p[1] = 0;
 }
+
+static void ps2go_flush_dcache(void) { FlushCache(0); }
 
 static void ps2go_gs_wait_finish(void) {
 	while (!(*(volatile u64 *)0x12001000 & 2))
@@ -66,3 +69,7 @@ func log2ceil(v int) int {
 	}
 	return n
 }
+
+// FlushDCache writes the whole EE data cache back to memory, so that DMA
+// reads what the CPU wrote.
+func FlushDCache() { C.ps2go_flush_dcache() }

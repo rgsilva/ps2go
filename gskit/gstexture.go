@@ -191,3 +191,35 @@ func PrimQuadTexture(gs GSGlobal, tex *GSTexture,
 		C.float(x4), C.float(y4), C.int(z), C.float(u4), C.float(v4),
 		C.ulonglong(color))
 }
+
+// UploadCLUT allocates VRAM for a 256-entry CT32 palette (CSM1 order) and
+// sends it; textures attach it with SetPaletteVRAM or Alias.
+func UploadCLUT(gs GSGlobal, clut []byte) (uint32, error) {
+	if len(clut) != 256*4 {
+		return 0, fmt.Errorf("gskit: palette is not 1024 bytes")
+	}
+	vram, err := VRAMAlloc(gs, 256*4, GSKIT_ALLOC_USERBUFFER)
+	if err != nil {
+		return 0, err
+	}
+	FlushDCache()
+	C.gsKit_texture_send((*C.uint)(unsafe.Pointer(&clut[0])), 16, 16, C.uint(vram), C.uint(GS_PSM_CT32), 1, C.GS_CLUT_PALLETE)
+	return vram, nil
+}
+
+// SetPaletteVRAM attaches a palette that is already in VRAM at vram; Upload
+// then sends it there again instead of allocating one.
+func (t *GSTexture) SetPaletteVRAM(clut []byte, vram uint32) {
+	t.SetPalette(clut)
+	t.native.VramClut = C.uint(vram)
+}
+
+// Alias returns a texture that draws t's pixels (uploaded) with the
+// palette at vram. It is never uploaded itself.
+func (t *GSTexture) Alias(clut []byte, vram uint32) *GSTexture {
+	native := (*C.struct_gsTexture)(C.calloc(1, C.size_t(unsafe.Sizeof(C.struct_gsTexture{}))))
+	*native = *t.native
+	a := &GSTexture{native: native, data: t.data}
+	a.SetPaletteVRAM(clut, vram)
+	return a
+}
