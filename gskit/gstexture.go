@@ -32,6 +32,18 @@ func NewTexture(width, height, psm, filter int) *GSTexture {
 }
 
 func (t *GSTexture) SetFilter(filter int) { t.native.Filter = C.uint(filter) }
+
+// SetSize changes the texture's size and buffer width, for a texture
+// object reused for other data (SetVRAM, then Upload or draw).
+func (t *GSTexture) SetSize(width, height int) {
+	t.native.Width = C.uint(width)
+	t.native.Height = C.uint(height)
+	align := 64
+	if t.PSM() == GS_PSM_T8 {
+		align = 128
+	}
+	t.native.TBW = C.uint((width + align - 1) / align * align / 64)
+}
 func (t *GSTexture) Width() int           { return int(t.native.Width) }
 func (t *GSTexture) Height() int          { return int(t.native.Height) }
 func (t *GSTexture) PSM() int             { return int(t.native.PSM) }

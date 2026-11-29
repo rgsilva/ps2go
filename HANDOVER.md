@@ -97,3 +97,9 @@ their own copy in the demos repository.
   already projected vertices, per-vertex Z and Q, optional blend, written
   into the frame's packets in order with the meshes); the texture
   registers are written by one helper (`texRegs`) for batches and quads.
+
+## gskit.GSTexture.SetSize (2026-11-29)
+
+`SetSize(w, h)` changes a texture object's size and buffer width (TBW,
+128-pixel aligned for T8 as gsKit does), so one object can draw or upload
+many pages placed with `SetVRAM` (ro-ps2's `cmd/ro` sprite pages).
