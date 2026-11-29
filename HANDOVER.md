@@ -79,3 +79,14 @@ their own copy in the demos repository.
   VRAM), `GSTexture.SetPaletteVRAM` and `Alias` (pages share one CLUT, or
   one page drawn with several palettes), `VRAMSize`/`VRAMFree`,
   `FlushDCache`.
+
+## Added for RO-PS2 M2 (2026-11-29)
+
+- `gsmesh`: `Batch.Blend` (PRIM ABE, the ALPHA register's equation);
+  `Renderer.Reserve(n)` (no allocation in Draw); box culling by plane
+  tests in homogeneous coordinates (`planeCode`) instead of divided
+  outcodes, so meshes with corners behind the near plane are culled when
+  they are outside a screen edge (before: drawn, on the slow path).
+- `gskit`: `GSTexture.SetVRAM(vram, clut)` for callers that manage VRAM
+  themselves (upload without allocation); fonts are 8-bit now (index =
+  alpha, white palette): 65 KB of VRAM instead of 256 KB, same picture.

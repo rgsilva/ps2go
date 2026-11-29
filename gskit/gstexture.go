@@ -214,6 +214,14 @@ func (t *GSTexture) SetPaletteVRAM(clut []byte, vram uint32) {
 	t.native.VramClut = C.uint(vram)
 }
 
+// SetVRAM places the texture's pixels at vram and its palette at
+// clutVRAM (0 for none), for a caller that manages the VRAM itself;
+// Upload then sends the data there without allocating.
+func (t *GSTexture) SetVRAM(vram, clutVRAM uint32) {
+	t.native.Vram = C.uint(vram)
+	t.native.VramClut = C.uint(clutVRAM)
+}
+
 // Alias returns a texture that draws t's pixels (uploaded) with the
 // palette at vram. It is never uploaded itself.
 func (t *GSTexture) Alias(clut []byte, vram uint32) *GSTexture {

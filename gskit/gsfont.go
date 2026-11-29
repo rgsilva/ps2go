@@ -9,10 +9,13 @@ import (
 // gsKit prints with additive blending (black text vanishes over a
 // background) and advances by an unreliable width table. The atlas is
 // converted to white glyphs with the ink as alpha, so any color blends
-// correctly, and each glyph's advance is measured from its pixels.
+// correctly, and each glyph's advance is measured from its pixels. The
+// atlas is 8-bit: the index is the alpha, the palette white with alpha
+// 0..0x80 (a quarter of the VRAM of a 32-bit atlas, the same picture).
 type GSFont struct {
 	tex    *GSTexture
 	pixels []byte // the converted atlas, kept alive for the texture
+	clut   []byte
 	texW   int
 	cellW  int
 	cellH  int
@@ -40,11 +43,12 @@ func InitFontFromMemory(data []byte) *GSFont {
 	texH := int(binary.LittleEndian.Uint32(data[8:]))
 	src := data[fntPixels:]
 	key := [4]byte{src[0], src[1], src[2], src[3]}
-	// White glyphs, ink as alpha on the GS scale, in a 16-byte aligned copy.
-	buf := make([]byte, f.texW*texH*4+16)
+	// Ink as alpha on the GS scale (the palette index), in a 16-byte
+	// aligned copy.
+	buf := make([]byte, f.texW*texH+16)
 	off := (16 - alignOf(buf)) % 16
-	f.pixels = buf[off : off+f.texW*texH*4]
-	for i := 0; i+4 <= len(src) && i+4 <= len(f.pixels); i += 4 {
+	f.pixels = buf[off : off+f.texW*texH]
+	for i := 0; i+4 <= len(src) && i/4 < len(f.pixels); i += 4 {
 		a := byte(0)
 		if [4]byte{src[i], src[i+1], src[i+2], src[i+3]} != key {
 			a = src[i+2] // the blue channel is the ink, 0x7f at full strength
@@ -55,11 +59,34 @@ func InitFontFromMemory(data []byte) *GSFont {
 				a = 1
 			}
 		}
-		f.pixels[i], f.pixels[i+1], f.pixels[i+2], f.pixels[i+3] = 0xFF, 0xFF, 0xFF, a
+		f.pixels[i/4] = a
+	}
+	cbuf := make([]byte, 1024+16)
+	coff := (16 - alignOf(cbuf)) % 16
+	f.clut = cbuf[coff : coff+1024]
+	for i := 0; i < 256; i++ {
+		o := csm1(i) * 4
+		a := byte(i)
+		if i > 0x80 {
+			a = 0x80
+		}
+		f.clut[o], f.clut[o+1], f.clut[o+2], f.clut[o+3] = 0xFF, 0xFF, 0xFF, a
 	}
 	f.measure(data[fntHeader:fntPixels])
-	f.tex = NewTexture(f.texW, texH, GS_PSM_CT32, GS_FILTER_LINEAR)
+	f.tex = NewTexture(f.texW, texH, GS_PSM_T8, GS_FILTER_LINEAR)
+	f.tex.SetPalette(f.clut)
 	return f
+}
+
+// csm1 is the position of palette index i in a CSM1 CLUT.
+func csm1(i int) int {
+	switch i & 0x18 {
+	case 0x08:
+		return i + 8
+	case 0x10:
+		return i - 8
+	}
+	return i
 }
 
 // measure sets each glyph's advance: the ink's leftmost run of columns
@@ -72,8 +99,8 @@ func (f *GSFont) measure(table []byte) {
 		for x := 0; x < f.cellW; x++ {
 			ink := false
 			for y := 0; y < f.cellH && !ink; y++ {
-				i := ((cy+y)*f.texW + cx + x) * 4
-				ink = i+3 < len(f.pixels) && f.pixels[i+3] != 0
+				i := (cy+y)*f.texW + cx + x
+				ink = i < len(f.pixels) && f.pixels[i] != 0
 			}
 			if ink {
 				last, started = x, true

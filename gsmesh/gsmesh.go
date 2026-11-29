@@ -49,11 +49,13 @@ type Corner struct {
 
 // Batch is a run of primitives with one texture. With Cull, primitives
 // whose first three corners are clockwise on screen are not drawn (Quads
-// and Triangles only).
+// and Triangles only). With Blend, they are alpha blended with the
+// equation of the ALPHA register (gskit.SetPrimAlpha).
 type Batch struct {
 	Tex     *gskit.GSTexture
 	Kind    int
 	Cull    bool
+	Blend   bool
 	Corners []Corner
 	Lens    []uint16
 }
@@ -105,6 +107,7 @@ const (
 	primTri    = 3
 	primStrip  = 4
 	primShaded = 1<<3 | 1<<4 // IIP, TME
+	primBlend  = 1 << 6      // ABE
 	flgReglist = 1
 	eop        = 1 << 15 // every tag ends its GIF packet
 	maxLoop    = 0x7FFF
@@ -201,6 +204,14 @@ func (r *Renderer) Begin() {
 	r.Stats = Stats{}
 }
 
+// Reserve makes room for meshes of up to n positions, so that Draw does
+// not allocate.
+func (r *Renderer) Reserve(n int) {
+	if cap(r.proj) < n {
+		r.proj = make([]pvert, n)
+	}
+}
+
 // SetCamera sets the world-to-clip matrix (clip w is the view depth, as
 // vec.Perspective gives) and the nearest depth drawn.
 func (r *Renderer) SetCamera(mvp *vec.Mat4, near float32) {
@@ -291,18 +302,6 @@ func maxf(a, b float32) float32 {
 	return a
 }
 
-// outcode classifies a world position against the view.
-func (r *Renderer) outcode(x, y, z float32) uint32 {
-	w := r.rw[0]*x + r.rw[1]*y + r.rw[2]*z + r.rw[3]
-	if w < r.near {
-		return cNear
-	}
-	q := 1 / w
-	sx := (r.rx[0]*x + r.rx[1]*y + r.rx[2]*z + r.rx[3]) * q
-	sy := (r.ry[0]*x + r.ry[1]*y + r.ry[2]*z + r.ry[3]) * q
-	return r.codeXY(sx, sy)
-}
-
 func (r *Renderer) codeXY(sx, sy float32) uint32 {
 	var c uint32
 	if sx < r.sx0 {
@@ -324,7 +323,34 @@ func (r *Renderer) codeXY(sx, sy float32) uint32 {
 // Visible reports whether any of the mesh's bounding box may be on screen.
 func (r *Renderer) Visible(m *Mesh) bool {
 	and, _ := r.boxCodes(m)
-	return and&cScreen == 0 && and != cNear
+	return and&(cScreen|cNear) == 0
+}
+
+// planeCode classifies a world position against the planes of the view
+// (screen edges, guard band, near) without dividing, so that positions
+// behind the eye are classified too.
+func (r *Renderer) planeCode(x, y, z float32) uint32 {
+	w := r.rw[0]*x + r.rw[1]*y + r.rw[2]*z + r.rw[3]
+	sx := r.rx[0]*x + r.rx[1]*y + r.rx[2]*z + r.rx[3]
+	sy := r.ry[0]*x + r.ry[1]*y + r.ry[2]*z + r.ry[3]
+	var c uint32
+	if w < r.near {
+		c = cNear
+	}
+	if sx < r.sx0*w {
+		c |= cLeft
+	} else if sx > r.sx1*w {
+		c |= cRight
+	}
+	if sy < r.sy0*w {
+		c |= cTop
+	} else if sy > r.sy1*w {
+		c |= cBottom
+	}
+	if sx < r.gx0*w || sx > r.gx1*w || sy < r.gy0*w || sy > r.gy1*w {
+		c |= cGuard
+	}
+	return c
 }
 
 func (r *Renderer) boxCodes(m *Mesh) (and, or uint32) {
@@ -340,7 +366,7 @@ func (r *Renderer) boxCodes(m *Mesh) (and, or uint32) {
 		if i&4 != 0 {
 			z = m.max.Z
 		}
-		c := r.outcode(x, y, z)
+		c := r.planeCode(x, y, z)
 		and &= c
 		or |= c
 	}
@@ -355,7 +381,7 @@ func (r *Renderer) Draw(m *Mesh) bool {
 		return false
 	}
 	and, or := r.boxCodes(m)
-	if and&cScreen != 0 || and == cNear {
+	if and&(cScreen|cNear) != 0 {
 		r.Stats.Culled++
 		return false
 	}
@@ -440,11 +466,18 @@ func (r *Renderer) state(p uintptr, b *Batch) uintptr {
 		r.tex0 = tex0
 	}
 	if b.Kind == Triangles {
-		put(p, primTri|primShaded)
+		put(p, primTri|primShaded|blendBit(b))
 		put(p+8, regPRIM)
 		p += 16
 	}
 	return p
+}
+
+func blendBit(b *Batch) uint64 {
+	if b.Blend {
+		return primBlend
+	}
+	return 0
 }
 
 // vert writes one vertex: RGBAQ, ST, XYZ2.
@@ -478,7 +511,7 @@ func (r *Renderer) quads(p uintptr, b *Batch, clip bool) uintptr {
 	proj := unsafe.Pointer(&r.proj[0])
 	cs := unsafe.Pointer(&b.Corners[0])
 	n := len(b.Corners) / 4
-	prim := uint64(primStrip | primShaded)
+	prim := uint64(primStrip|primShaded) | blendBit(b)
 	t := p
 	put(t+8, quadRegList)
 	p += 16
@@ -673,7 +706,7 @@ func (r *Renderer) strips(p uintptr, b *Batch, clip bool) uintptr {
 		}
 		put(p, adTag(1))
 		put(p+8, 0x0E)
-		put(p+16, primStrip|primShaded)
+		put(p+16, primStrip|primShaded|blendBit(b))
 		put(p+24, regPRIM)
 		put(p+32, reglistTag(l, 3))
 		put(p+40, vertRegs)
