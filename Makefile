@@ -90,7 +90,7 @@ check-padtest: $(BUILD)/padtest.elf tests/padtest.steps
 	  grep -q "PADTEST analog $$rest" $$l && echo "check padtest: ok" \
 	  || { echo "check padtest: FAIL"; grep PADTEST $$l; exit 1; }
 
-check: check-audio $(BUILD)/smoke.elf $(BUILD)/fiotest.elf $(BUILD)/fiotest.dat $(BUILD)/fiotest.iso check-padtest check-mctest
+check: $(BUILD)/smoke.elf $(BUILD)/fiotest.elf $(BUILD)/fiotest.dat $(BUILD)/fiotest.iso check-padtest check-mctest check-audio
 	go test ./tls13 ./fio
 	$(PS2TEST) --until 'Smoke start' --timeout 30 $<
 	$(PS2TEST) --until 'FIOTEST PASS' --timeout 60 $(BUILD)/fiotest.elf
