@@ -44,10 +44,10 @@ func (t *GSTexture) SetSize(width, height int) {
 	}
 	t.native.TBW = C.uint((width + align - 1) / align * align / 64)
 }
-func (t *GSTexture) Width() int           { return int(t.native.Width) }
-func (t *GSTexture) Height() int          { return int(t.native.Height) }
-func (t *GSTexture) PSM() int             { return int(t.native.PSM) }
-func (t *GSTexture) VRAM() uint32         { return uint32(t.native.Vram) }
+func (t *GSTexture) Width() int   { return int(t.native.Width) }
+func (t *GSTexture) Height() int  { return int(t.native.Height) }
+func (t *GSTexture) PSM() int     { return int(t.native.PSM) }
+func (t *GSTexture) VRAM() uint32 { return uint32(t.native.Vram) }
 
 // Size is the texture's size in VRAM.
 func (t *GSTexture) Size() int { return TextureSize(t.Width(), t.Height(), t.PSM()) }
