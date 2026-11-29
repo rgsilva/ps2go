@@ -14,6 +14,7 @@ linked against the ps2sdk and gsKit.
 | `sifrpc` | IOP reset and module loading |
 | `iop` | the IOP modules (IRX), embedded |
 | `fio` | read-only files from `host:` and `cdrom0:` |
+| `memcard` | whole files on the memory card in port 1 (`mc0:`): write, read, mkdir, format; ROM modules XMCMAN and XMCSERV |
 | `debug` | text on the screen and on the serial port |
 | `rtc` | wall clock from the console's RTC |
 | `netman`, `ps2ip`, `ps2net` | ethernet, TCP/IP, and the driver behind Go's `net` package |

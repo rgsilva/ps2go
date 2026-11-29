@@ -6,7 +6,7 @@ include ps2.mk
 BUILD = build
 SOURCES := $(shell find . \( -name '*.go' -o -name '*.c' -o -name '*.fnt' \) -not -path './$(BUILD)/*')
 
-.PHONY: all check check-padtest check-nettest irx run-smoke
+.PHONY: all check check-padtest check-nettest check-mctest irx run-smoke
 .DELETE_ON_ERROR:
 
 all: $(BUILD)/smoke.elf
@@ -18,6 +18,14 @@ $(BUILD)/smoke.elf: $(SOURCES) $(PS2GO_IRX) Makefile ps2.mk
 
 $(BUILD)/padtest.elf: $(SOURCES) $(PS2GO_IRX) Makefile ps2.mk
 	$(call ps2go_build,$@,./examples/padtest)
+
+$(BUILD)/mctest.elf: $(SOURCES) $(PS2GO_IRX) Makefile ps2.mk
+	$(call ps2go_build,$@,./examples/mctest)
+
+# memcard: write, read back and replace a file on the card in port 1
+# (PCSX2's Mcd001.ps2).
+check-mctest: $(BUILD)/mctest.elf
+	$(PS2TEST) --until 'MCTEST PASS' --timeout 60 $<
 
 $(BUILD)/fiotest.elf: $(SOURCES) $(PS2GO_IRX) Makefile ps2.mk
 	$(call ps2go_build,$@,./examples/fiotest)
@@ -55,7 +63,7 @@ check-padtest: $(BUILD)/padtest.elf tests/padtest.steps
 	  grep -q "PADTEST analog $$rest" $$l && echo "check padtest: ok" \
 	  || { echo "check padtest: FAIL"; grep PADTEST $$l; exit 1; }
 
-check: $(BUILD)/smoke.elf $(BUILD)/fiotest.elf $(BUILD)/fiotest.dat $(BUILD)/fiotest.iso check-padtest
+check: $(BUILD)/smoke.elf $(BUILD)/fiotest.elf $(BUILD)/fiotest.dat $(BUILD)/fiotest.iso check-padtest check-mctest
 	go test ./tls13 ./fio
 	$(PS2TEST) --until 'Smoke start' --timeout 30 $<
 	$(PS2TEST) --until 'FIOTEST PASS' --timeout 60 $(BUILD)/fiotest.elf

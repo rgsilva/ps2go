@@ -7,3 +7,5 @@ __pycache__/
 # IOP modules copied from the ps2sdk (go generate ./iop)
 iop/*.irx
 iop/.irx-stamp
+# Session notes with local details: never in the repository
+HANDOVER.md
