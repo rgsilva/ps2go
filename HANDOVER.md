@@ -90,3 +90,10 @@ their own copy in the demos repository.
 - `gskit`: `GSTexture.SetVRAM(vram, clut)` for callers that manage VRAM
   themselves (upload without allocation); fonts are 8-bit now (index =
   alpha, white palette): 65 KB of VRAM instead of 256 KB, same picture.
+
+## Added for RO-PS2 M3 (2026-11-29)
+
+- `gsmesh`: `ScreenVertex` and `Renderer.Quad` (a textured quad of four
+  already projected vertices, per-vertex Z and Q, optional blend, written
+  into the frame's packets in order with the meshes); the texture
+  registers are written by one helper (`texRegs`) for batches and quads.

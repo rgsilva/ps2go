@@ -456,14 +456,7 @@ func (r *Renderer) state(p uintptr, b *Batch) uintptr {
 	put(p+8, 0x0E)
 	p += 16
 	if tex0 != r.tex0 {
-		put(p, tex0)
-		put(p+8, regTEX0)
-		put(p+16, b.Tex.TEX1())
-		put(p+24, regTEX1)
-		put(p+32, 0) // CLAMP: repeat
-		put(p+40, regCLAMP)
-		p += 48
-		r.tex0 = tex0
+		p = r.texRegs(p, b.Tex, tex0)
 	}
 	if b.Kind == Triangles {
 		put(p, primTri|primShaded|blendBit(b))
@@ -471,6 +464,90 @@ func (r *Renderer) state(p uintptr, b *Batch) uintptr {
 		p += 16
 	}
 	return p
+}
+
+// texRegs writes TEX0, TEX1 and CLAMP (repeat) as A+D data.
+func (r *Renderer) texRegs(p uintptr, tex *gskit.GSTexture, tex0 uint64) uintptr {
+	put(p, tex0)
+	put(p+8, regTEX0)
+	put(p+16, tex.TEX1())
+	put(p+24, regTEX1)
+	put(p+32, 0)
+	put(p+40, regCLAMP)
+	r.tex0 = tex0
+	return p + 48
+}
+
+// ScreenVertex is a vertex already on the screen: X, Y in pixels from the
+// top left, Z the 16-bit depth (larger is nearer), Q the perspective
+// divisor (1/w; any constant for an affine mapping), U, V the texture
+// coordinates (0..1 across the texture) and Color (RGBA, 0x80 is 1.0).
+type ScreenVertex struct {
+	X, Y, Z, Q float32
+	U, V       float32
+	Color      uint32
+}
+
+// Quad writes a textured quad of four screen vertices in strip order
+// (triangles 0-1-2 and 1-2-3) into the frame's packets, in order with the
+// meshes, alpha blended when blend. It reports false when the buffer is
+// full.
+func (r *Renderer) Quad(tex *gskit.GSTexture, v *[4]ScreenVertex, blend bool) bool {
+	const words = 2 + 6 + 2 + quadRegs + 1
+	if r.n+words > r.words {
+		r.Stats.Overflow++
+		return false
+	}
+	p := r.base + uintptr(r.n*8)
+	start := p
+	if tex0 := tex.TEX0(); tex0 != r.tex0 {
+		put(p, adTag(3))
+		put(p+8, 0x0E)
+		p = r.texRegs(p+16, tex, tex0)
+	}
+	put(p, reglistTag(1, quadRegs))
+	put(p+8, quadRegList)
+	p += 16
+	prim := uint64(primStrip | primShaded)
+	if blend {
+		prim |= primBlend
+	}
+	put(p, prim)
+	p += 8
+	for i := range v {
+		c := &v[i]
+		q := c.Q
+		put(p, uint64(c.Color)|uint64(math.Float32bits(q))<<32)
+		put(p+8, uint64(math.Float32bits(c.U*q))|uint64(math.Float32bits(c.V*q))<<32)
+		put(p+16, xyz2(screenXY(c.X*16+r.sx0), screenXY(c.Y*16+r.sy0), clampZ(c.Z)))
+		p += 24
+	}
+	put(p, 0)
+	p += 8
+	r.Stats.Prims += 2
+	r.Stats.Bytes += int(p - start)
+	r.n = int(p-r.base) / 8
+	return true
+}
+
+func screenXY(v float32) float32 {
+	if v < 0 {
+		return 0
+	}
+	if v > 65535 {
+		return 65535
+	}
+	return v
+}
+
+func clampZ(z float32) float32 {
+	if z < 0 {
+		return 0
+	}
+	if z > 65535 {
+		return 65535
+	}
+	return z
 }
 
 func blendBit(b *Batch) uint64 {
