@@ -24,6 +24,7 @@ import (
 	"unsafe"
 
 	"github.com/rgsilva/ps2go/gskit"
+	"github.com/rgsilva/ps2go/gsreg"
 	"github.com/rgsilva/ps2go/vec"
 )
 
@@ -547,6 +548,13 @@ func (r *Renderer) SetZWrite(on bool) bool {
 		z |= 1 << 32
 	}
 	return r.ad(regZBUF1, z)
+}
+
+// SetDither writes DIMX (gsreg.Dither) and DTHE for the primitives after
+// it. gsKit's own DIMX packing sign-extends negative matrix values (every
+// element then reads -1): write the matrix here at the start of a frame.
+func (r *Renderer) SetDither(dimx uint64, on bool) bool {
+	return r.ad(gsreg.DIMX, dimx) && r.ad(gsreg.DTHE, gsreg.Bool(on))
 }
 
 // ad writes one register as A+D data.

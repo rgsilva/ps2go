@@ -158,6 +158,9 @@ class Steps:
         self.kb = visual.Keyboard(display)
         self.snaps, self.shots_dir, self.refs, self.update, self.say = snaps, shots_dir, refs, update, say
         self.i = 0
+        self.until_limit = 0  # seconds an `until` may wait (0: no limit)
+        self.until_since = None
+        self.stuck = None
         self.deadline = None
         self.failures = []
         self.shots = 0
@@ -183,12 +186,17 @@ class Steps:
         if not self.done() and self.steps[self.i][0] == "until" and self.steps[self.i][1][0] in text:
             self.say(f"  until {self.steps[self.i][1][0]!r}: {text.strip()}")
             self.i += 1
+            self.until_since = None
 
     def tick(self, now):
         """Runs the steps that do not wait for output."""
         while not self.done():
             op, args = self.steps[self.i]
             if op == "until":
+                if self.until_since is None:
+                    self.until_since = time.time()
+                elif self.until_limit and time.time() - self.until_since > self.until_limit:
+                    self.stuck = f"step {self.where()} waited over {self.until_limit:g}s"
                 return
             if op == "sleep":
                 if self.deadline is None:
@@ -241,7 +249,15 @@ class Steps:
             dst = os.path.join(self.shots_dir, name + ".png")
         self.v.move(path, dst)
         self.shots += 1
-        w, h, rows = self.v.read_png(dst)
+        # PCSX2 can pause while writing: read again until the PNG is whole.
+        for attempt in range(20):
+            try:
+                w, h, rows = self.v.read_png(dst)
+                break
+            except Exception:
+                if attempt == 19:
+                    raise
+                time.sleep(0.25)
         if self.v.blank(w, h, rows):
             self.failures.append(f"{name}: blank screenshot ({dst})")
             return
@@ -292,6 +308,8 @@ def main():
     ap.add_argument("--shots-dir", metavar="DIR", help="with --visual: where the screenshots go (default: <elf dir>/visual)")
     ap.add_argument("--net", action="store_true",
                     help="enable the emulated ethernet (DEV9, PCSX2's Sockets backend: DHCP, TCP/UDP through the host)")
+    ap.add_argument("--until-timeout", type=float, default=0, metavar="SECS",
+                    help="with --visual: TIMEOUT when one `until` step waits longer than SECS")
     ap.add_argument("--pine-slot", type=int, default=28011, help="PINE slot of the PCSX2 instance (default 28011)")
     ap.add_argument("--capture", metavar="PREFIX",
                     help="with --visual: record the emulator's video and SPU2 audio (PCSX2's own capture, in sync) "
@@ -397,6 +415,7 @@ def main():
                        args.shots_dir or os.path.join(os.path.dirname(elf), "visual"),
                        args.refs or (os.path.dirname(os.path.abspath(args.visual)) if args.visual else None),
                        args.update, say)
+        runner.until_limit = args.until_timeout
     next_probe = t0 + args.probe if args.probe else None
     pos = 0
     block = None
@@ -444,6 +463,8 @@ def main():
                     verdict, detail = "ERROR", str(e)
                 if runner.done():
                     verdict, detail = runner.verdict()
+                elif runner.stuck:
+                    verdict, detail = "TIMEOUT", runner.stuck
             if verdict and not args.run:
                 break
             if proc.poll() is not None:
