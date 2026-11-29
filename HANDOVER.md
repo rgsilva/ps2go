@@ -28,6 +28,10 @@ their own copy in the demos repository.
 
 - `fio`: read-only files from `host:` and `cdrom0:` on ps2sdk fileio (no
   extra IRX), rebinding after an IOP reset through `sifrpc.Generation()`.
+  `File.StartRead`/`ReadDone` (2026-11-29): one read the file service does
+  while the EE goes on (fileio NOWAIT mode only around that request; any
+  other fio call first waits for it and keeps its result). ro-ps2 uses it
+  for sprite packs and map packs from the disc (no more 42 ms frames).
   `examples/fiotest` checks it from the host filesystem and from a disc
   (`make check`). `mass:` (USB) is not done: one more entry in `devices`
   plus the USB modules.

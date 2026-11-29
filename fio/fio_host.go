@@ -52,3 +52,23 @@ func sysSeek(fd int, off int64, whence int) int {
 	}
 	return int(n)
 }
+
+// The host does a started read at once; it reports done on the second
+// poll, as a disc read finishes some frames later.
+var hostRead struct {
+	res   int
+	polls int
+}
+
+func sysReadStart(fd int, p []byte) int {
+	n, _ := files[fd].Read(p)
+	hostRead.res, hostRead.polls = n, 0
+	return 0
+}
+
+func sysReadPoll() (int, bool) {
+	hostRead.polls++
+	return hostRead.res, hostRead.polls > 1
+}
+
+func sysReadWait() int { return hostRead.res }

@@ -8,6 +8,9 @@ int ps2go_fio_open(const char *path);
 int ps2go_fio_close(int fd);
 int ps2go_fio_read(int fd, void *buf, int n);
 int ps2go_fio_seek(int fd, int off, int whence);
+int ps2go_fio_read_start(int fd, void *buf, int n);
+int ps2go_fio_read_poll(int *res);
+int ps2go_fio_read_wait(void);
 */
 import "C"
 
@@ -36,3 +39,18 @@ func sysRead(fd int, p []byte) int {
 func sysSeek(fd int, off int64, whence int) int {
 	return int(C.ps2go_fio_seek(C.int(fd), C.int(off), C.int(whence)))
 }
+
+func sysReadStart(fd int, p []byte) int {
+	return int(C.ps2go_fio_read_start(C.int(fd), unsafe.Pointer(&p[0]), C.int(len(p))))
+}
+
+// pollRes is not on the stack: a pointer passed to C would move a local to
+// the heap.
+var pollRes C.int
+
+func sysReadPoll() (int, bool) {
+	ok := C.ps2go_fio_read_poll(&pollRes) != 0
+	return int(pollRes), ok
+}
+
+func sysReadWait() int { return int(C.ps2go_fio_read_wait()) }

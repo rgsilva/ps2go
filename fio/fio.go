@@ -135,6 +135,33 @@ type File struct {
 	pos    int64 // offset for Read
 	fdpos  int64 // the file service's own offset
 	closed bool
+
+	// Started read (StartRead): state, wanted length, result.
+	astate uint8
+	alen   int
+	ares   int
+}
+
+// Started read states.
+const (
+	readIdle = iota
+	readBusy
+	readDone
+)
+
+// inflight is the file whose started read the file service is doing; one
+// at a time.
+var inflight *File
+
+// settle waits for the started read, if any, and keeps its result: the
+// file service handles one request at a time.
+func settle() {
+	if inflight == nil {
+		return
+	}
+	inflight.ares = sysReadWait()
+	inflight.astate = readDone
+	inflight = nil
 }
 
 // Open opens the named file for reading.
@@ -145,6 +172,7 @@ func Open(path string) (*File, error) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
+	settle()
 	if err := bind(); err != nil {
 		return nil, err
 	}
@@ -226,6 +254,7 @@ func (f *File) fill(p []byte, off int64) error {
 func (f *File) Read(p []byte) (int, error) {
 	mu.Lock()
 	defer mu.Unlock()
+	settle()
 	if err := f.usable("read"); err != nil {
 		return 0, err
 	}
@@ -249,6 +278,7 @@ func (f *File) Read(p []byte) (int, error) {
 func (f *File) ReadAt(p []byte, off int64) (int, error) {
 	mu.Lock()
 	defer mu.Unlock()
+	settle()
 	if err := f.usable("read"); err != nil {
 		return 0, err
 	}
@@ -301,6 +331,7 @@ func (f *File) Seek(offset int64, whence int) (int64, error) {
 func (f *File) Close() error {
 	mu.Lock()
 	defer mu.Unlock()
+	settle()
 	if f.closed {
 		return &fs.PathError{Op: "close", Path: f.path, Err: fs.ErrClosed}
 	}
@@ -312,4 +343,68 @@ func (f *File) Close() error {
 		return &fs.PathError{Op: "close", Path: f.path, Err: Errno(r)}
 	}
 	return nil
+}
+
+// StartRead begins reading len(p) bytes at off into p and returns without
+// waiting for them; ReadDone reports when they are there. p must lie
+// inside the file, hold at most 1 MiB and stay untouched until ReadDone
+// says done. The file service does one request at a time: any other call
+// of this package waits for a started read to finish first.
+func (f *File) StartRead(p []byte, off int64) error {
+	mu.Lock()
+	defer mu.Unlock()
+	if f.astate != readIdle {
+		return &fs.PathError{Op: "read", Path: f.path, Err: errors.New("read already started")}
+	}
+	settle()
+	if err := f.usable("read"); err != nil {
+		return err
+	}
+	if off < 0 || len(p) == 0 || len(p) > maxChunk || off+int64(len(p)) > f.size {
+		return &fs.PathError{Op: "read", Path: f.path, Err: errors.New("bad range")}
+	}
+	if f.fdpos != off {
+		if r := sysSeek(f.fd, off, io.SeekStart); r < 0 {
+			f.fdpos = -1
+			return &fs.PathError{Op: "seek", Path: f.path, Err: Errno(r)}
+		}
+	}
+	if r := sysReadStart(f.fd, p); r < 0 {
+		f.fdpos = -1
+		return &fs.PathError{Op: "read", Path: f.path, Err: Errno(r)}
+	}
+	f.fdpos = off + int64(len(p))
+	f.astate, f.alen = readBusy, len(p)
+	inflight = f
+	return nil
+}
+
+// ReadDone reports whether the read StartRead began has finished, and its
+// error once it has. It does not wait.
+func (f *File) ReadDone() (bool, error) {
+	mu.Lock()
+	defer mu.Unlock()
+	if f.astate == readBusy {
+		if inflight != f {
+			return true, &fs.PathError{Op: "read", Path: f.path, Err: ErrReset}
+		}
+		r, ok := sysReadPoll()
+		if !ok {
+			return false, nil
+		}
+		f.ares, f.astate = r, readDone
+		inflight = nil
+	}
+	if f.astate != readDone {
+		return true, &fs.PathError{Op: "read", Path: f.path, Err: errors.New("no read started")}
+	}
+	f.astate = readIdle
+	if f.ares != f.alen {
+		f.fdpos = -1
+		if f.ares < 0 {
+			return true, &fs.PathError{Op: "read", Path: f.path, Err: Errno(f.ares)}
+		}
+		return true, &fs.PathError{Op: "read", Path: f.path, Err: io.ErrUnexpectedEOF}
+	}
+	return true, nil
 }

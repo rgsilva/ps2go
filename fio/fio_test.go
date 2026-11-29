@@ -68,3 +68,57 @@ func TestCdromPath(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestStartRead(t *testing.T) {
+	data := make([]byte, 3000)
+	for i := range data {
+		data[i] = byte(i * 13)
+	}
+	path := filepath.Join(t.TempDir(), "a.bin")
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f, err := Open("host:" + path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.ReadDone(); err == nil {
+		t.Fatal("ReadDone without a read")
+	}
+	p := make([]byte, 1000)
+	if err := f.StartRead(p, 2500); err == nil {
+		t.Fatal("read past the end started")
+	}
+	if err := f.StartRead(p, 1000); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.StartRead(p, 0); err == nil {
+		t.Fatal("second read started")
+	}
+	polls := 0
+	for {
+		done, err := f.ReadDone()
+		polls++
+		if err != nil {
+			t.Fatal(err)
+		}
+		if done {
+			break
+		}
+	}
+	if polls != 2 || !bytes.Equal(p, data[1000:2000]) {
+		t.Fatalf("polls %d, data differs", polls)
+	}
+	// A blocking call waits for a started read and keeps its result.
+	if err := f.StartRead(p, 2000); err != nil {
+		t.Fatal(err)
+	}
+	q := make([]byte, 10)
+	if n, err := f.ReadAt(q, 5); n != 10 || err != nil || !bytes.Equal(q, data[5:15]) {
+		t.Fatalf("ReadAt during a started read: %d %v", n, err)
+	}
+	if done, err := f.ReadDone(); !done || err != nil || !bytes.Equal(p, data[2000:3000]) {
+		t.Fatalf("settled read: %v %v", done, err)
+	}
+}
