@@ -54,21 +54,42 @@ func sysSeek(fd int, off int64, whence int) int {
 }
 
 // The host does a started read at once; it reports done on the second
-// poll, as a disc read finishes some frames later.
+// poll, as a disc read finishes some frames later. Tests change that with
+// HostReadDelay and HostReadFail.
 var hostRead struct {
 	res   int
 	polls int
+	waits int
 }
+
+// HostReadDelay is the number of polls a started read reports not done
+// (default 1). Host builds only.
+var HostReadDelay = 1
+
+// HostReadFail makes the next n started reads fail with an I/O error.
+// Host builds only.
+var HostReadFail int
+
+// HostWaits counts the times a call waited for a started read (another
+// call while one was in flight). Host builds only.
+func HostWaits() int { return hostRead.waits }
 
 func sysReadStart(fd int, p []byte) int {
 	n, _ := files[fd].Read(p)
+	if HostReadFail > 0 {
+		HostReadFail--
+		n = -5
+	}
 	hostRead.res, hostRead.polls = n, 0
 	return 0
 }
 
 func sysReadPoll() (int, bool) {
 	hostRead.polls++
-	return hostRead.res, hostRead.polls > 1
+	return hostRead.res, hostRead.polls > HostReadDelay
 }
 
-func sysReadWait() int { return hostRead.res }
+func sysReadWait() int {
+	hostRead.waits++
+	return hostRead.res
+}

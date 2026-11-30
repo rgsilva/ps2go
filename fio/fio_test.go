@@ -122,3 +122,80 @@ func TestStartRead(t *testing.T) {
 		t.Fatalf("settled read: %v %v", done, err)
 	}
 }
+
+// Busy never waits; a read it finds done is kept for ReadDone and a second
+// file can start at once without waiting. The destination stays referenced
+// until collected.
+func TestBusy(t *testing.T) {
+	data := make([]byte, 4096)
+	for i := range data {
+		data[i] = byte(i * 5)
+	}
+	dir := t.TempDir()
+	pa, pb := filepath.Join(dir, "a.bin"), filepath.Join(dir, "b.bin")
+	os.WriteFile(pa, data, 0o644)
+	os.WriteFile(pb, data, 0o644)
+	a, err := Open("host:" + pa)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	b, err := Open("host:" + pb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	defer func(d int) { HostReadDelay = d }(HostReadDelay)
+	HostReadDelay = 3
+	if Busy() {
+		t.Fatal("busy with no read")
+	}
+	p, q := make([]byte, 100), make([]byte, 100)
+	if err := a.StartRead(p, 0); err != nil {
+		t.Fatal(err)
+	}
+	if a.abuf == nil {
+		t.Fatal("destination not kept")
+	}
+	w0 := HostWaits()
+	n := 0
+	for Busy() {
+		n++
+	}
+	if n != 3 || HostWaits() != w0 {
+		t.Fatalf("busy polls %d, waits %d", n, HostWaits()-w0)
+	}
+	if err := b.StartRead(q, 100); err != nil {
+		t.Fatal(err)
+	}
+	if HostWaits() != w0 {
+		t.Fatal("second StartRead waited")
+	}
+	if done, err := a.ReadDone(); !done || err != nil || !bytes.Equal(p, data[:100]) || a.abuf != nil {
+		t.Fatalf("collect after Busy: %v %v", done, err)
+	}
+	// While b's read is in flight, a's StartRead is refused, not waited for.
+	if err := a.StartRead(p, 0); !errors.Is(err, ErrBusy) || HostWaits() != w0 {
+		t.Fatalf("StartRead during another read: %v, waits %d", err, HostWaits()-w0)
+	}
+	for {
+		if done, err := b.ReadDone(); done {
+			if err != nil || !bytes.Equal(q, data[100:200]) {
+				t.Fatal(err)
+			}
+			break
+		}
+	}
+	HostReadFail = 1
+	if err := a.StartRead(p, 0); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if done, err := a.ReadDone(); done {
+			if err == nil {
+				t.Fatal("failed read reported fine")
+			}
+			break
+		}
+	}
+}

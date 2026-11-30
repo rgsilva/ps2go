@@ -26,6 +26,10 @@ import (
 // ErrReset is returned by a File that was opened before an IOP reset.
 var ErrReset = errors.New("fio: file invalidated by an IOP reset")
 
+// ErrBusy is StartRead's error while another file's started read is not
+// finished; the caller tries again later.
+var ErrBusy = errors.New("fio: file service busy")
+
 // maxChunk is the largest transfer of one RPC.
 const maxChunk = 1 << 20
 
@@ -136,10 +140,12 @@ type File struct {
 	fdpos  int64 // the file service's own offset
 	closed bool
 
-	// Started read (StartRead): state, wanted length, result.
+	// Started read (StartRead): state, wanted length, result, and the
+	// destination, kept reachable until ReadDone collects the read.
 	astate uint8
 	alen   int
 	ares   int
+	abuf   []byte
 }
 
 // Started read states.
@@ -348,15 +354,18 @@ func (f *File) Close() error {
 // StartRead begins reading len(p) bytes at off into p and returns without
 // waiting for them; ReadDone reports when they are there. p must lie
 // inside the file, hold at most 1 MiB and stay untouched until ReadDone
-// says done. The file service does one request at a time: any other call
-// of this package waits for a started read to finish first.
+// says done. The file service does one request at a time: StartRead never
+// waits for another file's started read and returns ErrBusy instead (see
+// Busy); the other calls of this package wait for it.
 func (f *File) StartRead(p []byte, off int64) error {
 	mu.Lock()
 	defer mu.Unlock()
 	if f.astate != readIdle {
 		return &fs.PathError{Op: "read", Path: f.path, Err: errors.New("read already started")}
 	}
-	settle()
+	if !pollInflight() {
+		return &fs.PathError{Op: "read", Path: f.path, Err: ErrBusy}
+	}
 	if err := f.usable("read"); err != nil {
 		return err
 	}
@@ -374,9 +383,34 @@ func (f *File) StartRead(p []byte, off int64) error {
 		return &fs.PathError{Op: "read", Path: f.path, Err: Errno(r)}
 	}
 	f.fdpos = off + int64(len(p))
-	f.astate, f.alen = readBusy, len(p)
+	f.astate, f.alen, f.abuf = readBusy, len(p), p
 	inflight = f
 	return nil
+}
+
+// Busy reports whether the file service is doing a started read: another
+// StartRead, ReadAt, Read, Open or Close would wait for it. It does not
+// wait. A read found finished is kept for its file's ReadDone and the
+// service is free at once.
+func Busy() bool {
+	mu.Lock()
+	defer mu.Unlock()
+	return !pollInflight()
+}
+
+// pollInflight reports whether the service is free; a finished started read
+// is kept for its file's ReadDone. mu is held.
+func pollInflight() bool {
+	if inflight == nil {
+		return true
+	}
+	r, ok := sysReadPoll()
+	if !ok {
+		return false
+	}
+	inflight.ares, inflight.astate = r, readDone
+	inflight = nil
+	return true
 }
 
 // ReadDone reports whether the read StartRead began has finished, and its
@@ -398,7 +432,7 @@ func (f *File) ReadDone() (bool, error) {
 	if f.astate != readDone {
 		return true, &fs.PathError{Op: "read", Path: f.path, Err: errors.New("no read started")}
 	}
-	f.astate = readIdle
+	f.astate, f.abuf = readIdle, nil
 	if f.ares != f.alen {
 		f.fdpos = -1
 		if f.ares < 0 {
