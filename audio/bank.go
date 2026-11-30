@@ -37,7 +37,7 @@ func OpenBank(path string) (*Bank, error) {
 		return nil, err
 	}
 	n, err := snd.IndexSize(h[:])
-	if err != nil {
+	if err != nil || int64(n) > f.Size() {
 		f.Close()
 		return nil, ErrFormat
 	}
@@ -47,7 +47,7 @@ func OpenBank(path string) (*Bank, error) {
 		return nil, err
 	}
 	ix, err := snd.ParseIndex(head)
-	if err != nil {
+	if err != nil || int64(ix.Total) > f.Size() {
 		f.Close()
 		return nil, ErrFormat
 	}

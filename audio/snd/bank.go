@@ -147,8 +147,18 @@ func IndexSize(h []byte) (int, error) {
 	if len(h) < BankHeader || string(h[:4]) != BankMagic || binary.LittleEndian.Uint16(h[4:]) != 1 {
 		return 0, ErrFormat
 	}
-	return int(binary.LittleEndian.Uint32(h[16:])), nil
+	n := binary.LittleEndian.Uint32(h[16:])
+	if n < BankHeader || n > maxIndex {
+		return 0, ErrFormat
+	}
+	return int(n), nil
 }
+
+// Limits of an archive: index bytes, one blob (SPU RAM is 2 MB).
+const (
+	maxIndex = 1 << 24
+	MaxBlob  = 2 << 20
+)
 
 // ParseIndex parses the first IndexSize bytes of an archive; it keeps head.
 func ParseIndex(head []byte) (*Index, error) {
@@ -156,11 +166,21 @@ func ParseIndex(head []byte) (*Index, error) {
 	if err != nil || len(head) < n {
 		return nil, ErrFormat
 	}
-	ix := &Index{head: head[:n], count: int(binary.LittleEndian.Uint16(head[6:])),
-		dirOff: int(binary.LittleEndian.Uint32(head[8:])), nameOff: int(binary.LittleEndian.Uint32(head[12:])),
-		Total: int(binary.LittleEndian.Uint32(head[20:]))}
-	if ix.dirOff+ix.count*BankEntry > n || ix.nameOff > n {
+	le := binary.LittleEndian
+	count, dirOff, nameOff, total := int64(le.Uint16(head[6:])), int64(le.Uint32(head[8:])), int64(le.Uint32(head[12:])), int64(le.Uint32(head[20:]))
+	if dirOff+count*BankEntry > int64(n) || nameOff > int64(n) || total < int64(n) || total > 1<<31-1 {
 		return nil, ErrFormat
+	}
+	ix := &Index{head: head[:n], count: int(count), dirOff: int(dirOff), nameOff: int(nameOff), Total: int(total)}
+	// Every record: its name inside the index, a rate, its blob after the
+	// index and inside the archive.
+	for i := 0; i < ix.count; i++ {
+		e := head[ix.dirOff+i*BankEntry:]
+		r := ix.Entry(i)
+		if nameOff+int64(le.Uint32(e))+int64(le.Uint16(e[4:])) > int64(n) || r.Rate == 0 ||
+			int64(r.Off) < int64(n) || int64(r.Off)+int64(r.Size) > total || r.Size > MaxBlob {
+			return nil, ErrFormat
+		}
 	}
 	return ix, nil
 }

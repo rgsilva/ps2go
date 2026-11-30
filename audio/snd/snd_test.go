@@ -100,3 +100,52 @@ func TestMusicLoop(t *testing.T) {
 		t.Fatalf("seam step %.0f", step)
 	}
 }
+
+// Every directory record is checked: name range, rate, blob range, size
+// (review A7; a corrupt bank crashed the boot).
+func TestParseIndexRecords(t *testing.T) {
+	raw := BuildBank([]Sound{{Name: "a", Rate: 22050, PCM: make([]int16, 280)}, {Name: "bb", Rate: 11025, PCM: make([]int16, 56)}})
+	n, err := IndexSize(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseIndex(raw[:n]); err != nil {
+		t.Fatal(err)
+	}
+	put32 := func(b []byte, at int, v uint32) {
+		b[at], b[at+1], b[at+2], b[at+3] = byte(v), byte(v>>8), byte(v>>16), byte(v>>24)
+	}
+	e1 := BankHeader + BankEntry // second record
+	for _, c := range []struct {
+		name string
+		at   int
+		v    uint32
+		w16  bool
+	}{
+		{"name offset", e1, 0x7ffffff0, false},
+		{"name length", e1 + 4, 0xfff0, true},
+		{"rate", e1 + 6, 0, true},
+		{"blob offset", e1 + 8, 0xfffffff0, false},
+		{"blob inside index", e1 + 8, 8, false},
+		{"blob size", e1 + 12, 0x7ffffff0, false},
+		{"total", 20, 0x80000000, false},
+		{"index size", 16, 0xfffffff0, false},
+	} {
+		b := append([]byte(nil), raw...)
+		if c.w16 {
+			b[c.at], b[c.at+1] = byte(c.v), byte(c.v>>8)
+		} else {
+			put32(b, c.at, c.v)
+		}
+		m, err := IndexSize(b)
+		if err != nil {
+			continue
+		}
+		if m > len(b) {
+			m = len(b)
+		}
+		if _, err := ParseIndex(b[:m]); err == nil {
+			t.Errorf("%s: accepted", c.name)
+		}
+	}
+}
