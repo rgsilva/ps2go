@@ -65,6 +65,33 @@ func InitFontFromMemory(data []byte) *GSFont {
 		}
 		f.pixels[i/4] = a
 	}
+	f.initCLUT()
+	f.measure(data[fntHeader:fntPixels])
+	f.tex = NewTexture(f.texW, texH, GS_PSM_T8, GS_FILTER_LINEAR)
+	f.tex.SetPalette(f.clut)
+	return f
+}
+
+// InitFontT8 prepares a T8 font file (fonts.T8) and uses its atlas in
+// place: data must stay alive and unchanged, and be 16-byte aligned
+// (//go:align 16 on an embedded file). Upload it with FontUpload.
+func InitFontT8(data []byte) *GSFont {
+	f := &GSFont{
+		texW:  int(binary.LittleEndian.Uint32(data[4:])),
+		cellW: int(binary.LittleEndian.Uint32(data[24:])),
+		cellH: int(binary.LittleEndian.Uint32(data[28:])),
+	}
+	texH := int(binary.LittleEndian.Uint32(data[8:]))
+	f.pixels = data[fntPixels : fntPixels+f.texW*texH]
+	f.initCLUT()
+	f.measure(data[fntHeader:fntPixels])
+	f.tex = NewTexture(f.texW, texH, GS_PSM_T8, GS_FILTER_LINEAR)
+	f.tex.SetPalette(f.clut)
+	return f
+}
+
+// initCLUT makes the palette: white, index = alpha (0..0x80), CSM1 order.
+func (f *GSFont) initCLUT() {
 	cbuf := make([]byte, 1024+16)
 	coff := (16 - alignOf(cbuf)) % 16
 	f.clut = cbuf[coff : coff+1024]
@@ -76,10 +103,6 @@ func InitFontFromMemory(data []byte) *GSFont {
 		}
 		f.clut[o], f.clut[o+1], f.clut[o+2], f.clut[o+3] = 0xFF, 0xFF, 0xFF, a
 	}
-	f.measure(data[fntHeader:fntPixels])
-	f.tex = NewTexture(f.texW, texH, GS_PSM_T8, GS_FILTER_LINEAR)
-	f.tex.SetPalette(f.clut)
-	return f
 }
 
 // csm1 is the position of palette index i in a CSM1 CLUT.

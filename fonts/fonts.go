@@ -32,3 +32,11 @@ var UI13 []byte
 //go:align 16
 //go:embed ui12.fnt
 var UI12 []byte
+
+// UI12T8 is UI12 already converted for gskit.InitFontT8 (fonts.T8, made
+// by go run ./fonts/mkt8): a program that uses only it carries 64 KB of
+// atlas instead of 256 KB plus a 64 KB converted copy.
+//
+//go:align 16
+//go:embed ui12.t8
+var UI12T8 []byte
