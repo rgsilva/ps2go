@@ -39,7 +39,7 @@ func (t *GSTexture) SetSize(width, height int) {
 	t.native.Width = C.uint(width)
 	t.native.Height = C.uint(height)
 	align := 64
-	if t.PSM() == GS_PSM_T8 {
+	if t.PSM() == GS_PSM_T8 || t.PSM() == GS_PSM_T4 {
 		align = 128
 	}
 	t.native.TBW = C.uint((width + align - 1) / align * align / 64)
@@ -62,6 +62,22 @@ func (t *GSTexture) SetPalette(clut []byte) {
 	t.native.ClutPSM = C.uchar(GS_PSM_CT32)
 	t.native.ClutStorageMode = C.uchar(C.GS_CLUT_STORAGE_CSM1)
 }
+
+// SetPalette16 attaches a 16-entry CT32 palette (64 bytes) to a T4
+// texture.
+func (t *GSTexture) SetPalette16(clut []byte) {
+	if len(clut) != 16*4 {
+		panic("gskit: palette is not 64 bytes")
+	}
+	t.clut = clut
+	t.native.Clut = (*C.uint)(unsafe.Pointer(&clut[0]))
+	t.native.ClutPSM = C.uchar(GS_PSM_CT32)
+	t.native.ClutStorageMode = C.uchar(C.GS_CLUT_STORAGE_CSM1)
+}
+
+// SetPSM changes the pixel format of a texture object reused for other
+// data (SetSize, SetVRAM, a palette of the format, then Upload).
+func (t *GSTexture) SetPSM(psm int) { t.native.PSM = C.uchar(psm) }
 
 // Variant returns a palette variant of t. Reupload the base to upload its
 // pixels and every variant's palette after a VRAMRelease.
@@ -122,6 +138,18 @@ func (t *GSTexture) Upload(gs GSGlobal, data []byte) error {
 }
 
 func (t *GSTexture) uploadSelf(gs GSGlobal) error {
+	if t.PSM() == GS_PSM_T4 {
+		if len(t.clut) != 16*4 {
+			return fmt.Errorf("gskit: T4 texture has no 64-byte palette")
+		}
+		if t.native.VramClut == 0 {
+			vram, err := VRAMAlloc(gs, 256, GSKIT_ALLOC_USERBUFFER)
+			if err != nil {
+				return err
+			}
+			t.native.VramClut = C.uint(vram)
+		}
+	}
 	if t.PSM() == GS_PSM_T8 {
 		if len(t.clut) != 256*4 {
 			return fmt.Errorf("gskit: T8 texture has no 1024-byte palette")
