@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/rgsilva/ps2go/audio/snd"
+	"github.com/rgsilva/ps2go/fio"
 )
 
 // pump runs Update with the output consuming everything the ring holds and
@@ -128,4 +129,136 @@ func TestMusicRejectsOtherRate(t *testing.T) {
 	if err := PlayMusic("host:"+filepath.Join(dir, "x.mus"), 0); err != ErrRate {
 		t.Fatalf("got %v", err)
 	}
+}
+
+// Reads slower than a buffer lasts, during a crossfade: both streams must
+// keep going (no stream may wait for the other's read to be scheduled).
+func TestMusicSlowReadsCrossfade(t *testing.T) {
+	dir := t.TempDir()
+	writeTone(t, dir, "a.mus", 441, 2, 28*3000)
+	writeTone(t, dir, "b.mus", 735, 2, 28*3000)
+	inited, bootGen = false, -1
+	if err := Init(Config{}); err != nil {
+		t.Fatal(err)
+	}
+	defer func(d int) { fio.HostReadDelay = d }(fio.HostReadDelay)
+	fio.HostReadDelay = 40
+	if err := PlayMusic("host:"+filepath.Join(dir, "a.mus"), 0); err != nil {
+		t.Fatal(err)
+	}
+	pump(t, 30000)
+	if err := CrossfadeMusic("host:"+filepath.Join(dir, "b.mus"), 2000); err != nil {
+		t.Fatal(err)
+	}
+	pump(t, 200000)
+	if !MusicPlaying() {
+		t.Fatal("music stopped")
+	}
+	StopMusic(0)
+}
+
+// A failed read is retried at its offset; reads that keep failing stop the
+// music with a count instead of stalling it.
+func TestMusicReadFailures(t *testing.T) {
+	dir := t.TempDir()
+	writeTone(t, dir, "a.mus", 441, 2, 28*3000)
+	inited, bootGen = false, -1
+	if err := Init(Config{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := PlayMusic("host:"+filepath.Join(dir, "a.mus"), 0); err != nil {
+		t.Fatal(err)
+	}
+	e0 := readErrs
+	fio.HostReadFail = 3
+	got := pump(t, 84000)
+	want := decodeLoop(filepath.Join(dir, "a.mus"), 84000)
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("sample %d differs after retried reads", i)
+		}
+	}
+	if readErrs-e0 != 3 {
+		t.Fatalf("read errors %d", readErrs-e0)
+	}
+	fio.HostReadFail = 1000
+	for i := 0; i < 2000 && MusicPlaying(); i++ {
+		fake.now += 16000
+		fake.rd = fake.wr
+		Update()
+	}
+	fio.HostReadFail = 0
+	if MusicPlaying() {
+		t.Fatal("music still on with every read failing")
+	}
+}
+
+// StopMusic(0) leaves the ring empty (one flush call).
+func TestMusicStopFlushes(t *testing.T) {
+	dir := t.TempDir()
+	writeTone(t, dir, "a.mus", 441, 2, 28*300)
+	inited, bootGen = false, -1
+	if err := Init(Config{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := PlayMusic("host:"+filepath.Join(dir, "a.mus"), 0); err != nil {
+		t.Fatal(err)
+	}
+	fake.now += 16000
+	Update()
+	if fake.wr == fake.rd {
+		t.Fatal("nothing queued")
+	}
+	StopMusic(0)
+	if fake.wr != fake.rd || ringWr != fake.rd {
+		t.Fatalf("ring not flushed: wr %d rd %d", fake.wr, fake.rd)
+	}
+}
+
+// Another loader holds the file service long enough for both music buffers
+// to run dry; once it is free, the music must read again by itself.
+func TestMusicResumesAfterBusyService(t *testing.T) {
+	dir := t.TempDir()
+	writeTone(t, dir, "a.mus", 441, 2, 28*3000)
+	other := filepath.Join(dir, "other.bin")
+	if err := os.WriteFile(other, make([]byte, 65536), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	inited, bootGen = false, -1
+	if err := Init(Config{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := PlayMusic("host:"+filepath.Join(dir, "a.mus"), 0); err != nil {
+		t.Fatal(err)
+	}
+	pump(t, 2000)
+	f, err := fio.Open("host:" + other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	defer func(d int) { fio.HostReadDelay = d }(fio.HostReadDelay)
+	fio.HostReadDelay = 1 << 30
+	if err := f.StartRead(make([]byte, 4096), 0); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 300; i++ {
+		fake.now += 16000
+		fake.rd = fake.wr
+		Update()
+	}
+	fio.HostReadDelay = 1
+	if done, err := f.ReadDone(); !done || err != nil {
+		t.Fatalf("other read: %v %v", done, err)
+	}
+	w := fake.wr
+	for i := 0; i < 120; i++ {
+		fake.now += 16000
+		fake.rd = fake.wr
+		Update()
+	}
+	if fake.wr == w {
+		t.Fatal("music stalled after the file service was busy")
+	}
+	StopMusic(0)
 }

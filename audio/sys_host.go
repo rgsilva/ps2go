@@ -27,17 +27,21 @@ func sysBoot(rate int) int {
 	fake.list = nil
 	return 0
 }
-func sysFeedStart(ring []int16, log2 int, prio int) int { fake.ring = ring; return 0 }
-func sysFeedStop()                                      {}
-func sysFeedAlive() bool                                { return true }
-func sysFeedErr() int                                   { return 0 }
-func sysFeedOn(on bool)                                 {}
-func sysRingRd() uint32                                 { return fake.rd }
-func sysRingCommit(wr uint32)                           { fake.wr = wr }
-func sysUnderruns() uint32                              { return 0 }
-func sysFed() uint32                                    { return 0 }
-func sysSetVolume(v int) int                            { fake.bvol = v; return 0 }
-func sysAdpcmInit() int                                 { fake.list = nil; fake.adpcmInit++; return 0 }
+func sysFeedStart(ring []int16, log2 int, prio int) int {
+	fake.ring, fake.rd, fake.wr = ring, 0, 0
+	return 0
+}
+func sysFeedStop()            {}
+func sysFeedAlive() bool      { return true }
+func sysFeedErr() int         { return 0 }
+func sysFeedOn(on bool)       {}
+func sysRingRd() uint32       { return fake.rd }
+func sysRingCommit(wr uint32) { fake.wr = wr }
+func sysRingFlush() uint32    { fake.wr = fake.rd; return fake.rd }
+func sysUnderruns() uint32    { return 0 }
+func sysFed() uint32          { return 0 }
+func sysSetVolume(v int) int  { fake.bvol = v; return 0 }
+func sysAdpcmInit() int       { fake.list = nil; fake.adpcmInit++; return 0 }
 
 func sysLoad(id int, data []byte) int {
 	if fake.loadFail {

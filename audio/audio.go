@@ -187,22 +187,23 @@ func Update() {
 
 // Stats are counters for an on-screen display or a log.
 type Stats struct {
-	VoicesBusy     int // effect voices playing
-	SPUUsed        int // bytes of SPU RAM holding samples
-	SPUTop         int // bytes from the sample base to the end of the last sample (holes included)
-	Evictions      int // samples evicted for room
-	Compactions    int // full reloads to close holes
-	Dropped        int // plays dropped (no free voice or no room)
-	MusicRing      int // frames waiting in the PCM ring
-	MusicPlaying   bool
-	UnderrunFrames uint32 // frames of silence put in for music that was not ready
-	SourceStalls   int    // updates that could not decode for want of file data
-	UpdateLastUS   int64
-	UpdateMaxUS    int64
-	UpdateAvgUS    int64
-	FeederAlive    bool
-	MainPrio       int // EE thread priorities, for diagnostics
-	FeederPrio     int
+	VoicesBusy      int // effect voices playing
+	SPUUsed         int // bytes of SPU RAM holding samples
+	SPUTop          int // bytes from the sample base to the end of the last sample (holes included)
+	Evictions       int // samples evicted for room
+	Compactions     int // full reloads to close holes
+	Dropped         int // plays dropped (no free voice or no room)
+	MusicRing       int // frames waiting in the PCM ring
+	MusicPlaying    bool
+	UnderrunFrames  uint32 // frames of silence put in for music that was not ready
+	SourceStalls    int    // updates that could not decode for want of file data
+	MusicReadErrors int    // music reads that failed (retried; 8 in a row stop the music)
+	UpdateLastUS    int64
+	UpdateMaxUS     int64
+	UpdateAvgUS     int64
+	FeederAlive     bool
+	MainPrio        int // EE thread priorities, for diagnostics
+	FeederPrio      int
 }
 
 // GetStats returns the counters.

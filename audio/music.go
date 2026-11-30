@@ -26,6 +26,8 @@ type stream struct {
 	cur     int
 	reading int // buffer a started read fills, -1 none
 	readLen int
+	readOff int64 // where the started read began
+	fails   int   // failed reads in a row
 	fileOff int64 // where the next chunk starts
 	grpDone int   // groups decoded, counted from the stream start
 	grp     int   // next group within the file
@@ -48,6 +50,7 @@ var (
 	fadeOut      bool // cur fades out, then stops
 	musicOn      bool
 	stalls       int
+	readErrs     int
 	sinTab       [fadeSteps + 1]int32
 	bvolNow      int
 	bvolMute     int64 // hardware stream volume stays 0 until this time
@@ -133,12 +136,12 @@ func (s *stream) reopen() {
 		return
 	}
 	s.ready = true
-	s.startRead(1)
+	s.fill()
 }
 
 // rewind restarts at the loop start (or the start) with fresh reads.
 func (s *stream) rewind() {
-	s.reading, s.ready, s.have = -1, false, [2]int{}
+	s.reading, s.ready, s.have, s.fails = -1, false, [2]int{}, 0
 	s.pos, s.cur = 0, 0
 	s.dec = [2]snd.Decoder{}
 	s.grp = 0
@@ -173,7 +176,7 @@ func (s *stream) openFile(path string) error {
 		return err
 	}
 	s.ready = true
-	s.startRead(1)
+	s.fill()
 	return nil
 }
 
@@ -207,11 +210,15 @@ func (s *stream) startRead(b int) {
 	if s.f.StartRead(s.buf[b][:n], off) != nil {
 		return
 	}
-	s.reading, s.readLen = b, n
+	s.reading, s.readLen, s.readOff = b, n, off
 	s.fileOff = off + int64(n)
 }
 
-// poll finishes a started read when it is done.
+// maxReadFails is how many failed reads in a row stop a stream.
+const maxReadFails = 8
+
+// poll finishes a started read when it is done; a failed chunk is read
+// again.
 func (s *stream) poll() {
 	if s.reading < 0 {
 		return
@@ -222,8 +229,34 @@ func (s *stream) poll() {
 	}
 	if err == nil {
 		s.have[s.reading] = s.readLen
+		s.fails = 0
+	} else {
+		s.fileOff = s.readOff
+		s.fails++
+		readErrs++
 	}
 	s.reading = -1
+}
+
+// wantsRead reports whether the buffer not being played is empty and no
+// read fills it.
+func (s *stream) wantsRead() bool {
+	return s.open && s.reading < 0 && s.have[1-s.cur] == 0 && s.fails < maxReadFails
+}
+
+// fill starts the read of the empty buffer when the file service is free:
+// it never waits for another file's read.
+func (s *stream) fill() {
+	if s.wantsRead() && !fio.Busy() {
+		s.startRead(1 - s.cur)
+	}
+}
+
+// MusicReadWanted reports whether music waits for the file service to fill
+// a buffer. A program that starts its own reads (fio.StartRead) leaves the
+// service free while this is true, so Update can start the music's read.
+func MusicReadWanted() bool {
+	return musicOn && (cur.wantsRead() || nxt.wantsRead())
 }
 
 // next returns the 16*channels bytes of the next group, or nil when the
@@ -252,19 +285,7 @@ func (s *stream) consume() {
 		s.grp = s.info.LoopStart / snd.BlockSamples
 		s.dec = [2]snd.Decoder{}
 	}
-	if s.reading < 0 && s.have[1-s.cur] == 0 && !readBusyElsewhere(s) {
-		s.startRead(1 - s.cur)
-	}
-}
-
-// Only one asynchronous read is outstanding in the audio package, so a
-// second stream's StartRead never waits on the first's.
-func readBusyElsewhere(s *stream) bool {
-	o := &cur
-	if s == &cur {
-		o = &nxt
-	}
-	return o.open && o.reading >= 0
+	s.fill()
 }
 
 func (s *stream) decode(l, r *[snd.BlockSamples]int16) {
@@ -348,7 +369,7 @@ func StopMusic(fadeMS int) {
 		cross, fadeIn, fadeOut, musicOn = false, false, false, false
 		sysFeedOn(false)
 		bvolMute = sysNowUS() + 150000
-		ringWr = sysRingRdForFlush(ringWr)
+		ringWr = sysRingFlush()
 		return
 	}
 	if cross {
@@ -362,13 +383,6 @@ func StopMusic(fadeMS int) {
 
 // MusicPlaying reports whether music is on (fading out counts).
 func MusicPlaying() bool { return musicOn }
-
-// sysRingRdForFlush drops what the PCM ring holds.
-func sysRingRdForFlush(wr uint32) uint32 {
-	rd := sysRingRd()
-	sysRingCommit(rd)
-	return rd
-}
 
 // fadeGain returns the Q15 gain of a fade at position p of total frames
 // (equal power: in = sin, out = cos).
@@ -393,6 +407,17 @@ func musicUpdate() {
 	cur.poll()
 	if nxt.open {
 		nxt.poll()
+	}
+	// Reads are started here too, not only after a decoded group: a stream
+	// whose buffers both ran dry decodes nothing until a read is started.
+	cur.fill()
+	if nxt.open {
+		nxt.fill()
+	}
+	if cur.fails >= maxReadFails || nxt.open && nxt.fails >= maxReadFails {
+		// The disc keeps failing: the music stops (Stats.MusicReadErrors).
+		StopMusic(0)
+		return
 	}
 	rd := sysRingRd()
 	fill := int(ringWr - rd)
@@ -520,5 +545,6 @@ func fillMusicStats(s *Stats) {
 		s.UnderrunFrames = sysUnderruns()
 	}
 	s.SourceStalls = stalls
+	s.MusicReadErrors = readErrs
 	s.FeederAlive = inited && sysFeedAlive()
 }

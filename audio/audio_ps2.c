@@ -242,6 +242,18 @@ void ps2go_aud_ring_commit(uint32_t wr) {
 	__sync_synchronize();
 	ring_wr = wr;
 }
+
+// Drops what the PCM ring holds: ring_wr = ring_rd with interrupts off, so
+// the feeder cannot move ring_rd in between. Returns the new position.
+uint32_t ps2go_aud_ring_flush(void) {
+	int on = DIntr();
+	uint32_t rd = ring_rd;
+	ring_wr = rd;
+	if (on) {
+		EIntr();
+	}
+	return rd;
+}
 uint32_t ps2go_aud_underruns(void) { return underrun_frames; }
 uint32_t ps2go_aud_fed(void) { return fed_frames; }
 uint32_t ps2go_aud_wakes(void) { return feed_wakes; }

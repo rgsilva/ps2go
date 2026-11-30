@@ -13,6 +13,7 @@ void ps2go_aud_feed_on(int on);
 uint32_t ps2go_aud_ring_rd(void);
 uint32_t ps2go_aud_ring_wr(void);
 void ps2go_aud_ring_commit(uint32_t wr);
+uint32_t ps2go_aud_ring_flush(void);
 uint32_t ps2go_aud_underruns(void);
 uint32_t ps2go_aud_fed(void);
 uint32_t ps2go_aud_wakes(void);
@@ -62,6 +63,7 @@ func sysFeedOn(on bool) {
 }
 func sysRingRd() uint32       { return uint32(C.ps2go_aud_ring_rd()) }
 func sysRingCommit(wr uint32) { C.ps2go_aud_ring_commit(C.uint32_t(wr)) }
+func sysRingFlush() uint32    { return uint32(C.ps2go_aud_ring_flush()) }
 func sysUnderruns() uint32    { return uint32(C.ps2go_aud_underruns()) }
 func sysFed() uint32          { return uint32(C.ps2go_aud_fed()) }
 func sysSetVolume(v int) int  { return int(C.ps2go_aud_set_volume(C.int(v))) }
