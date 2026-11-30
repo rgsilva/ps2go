@@ -16,7 +16,8 @@ import (
 //   - Read with a deadline that has already passed (or passes during the
 //     first check) costs one select and returns the shared timeout error:
 //     no sleep, no allocation;
-//   - Write sends everything or returns an error (no short writes).
+//   - Write sends everything or returns an error (no short writes);
+//   - TryWrite never waits (a frame loop keeps the unsent bytes).
 type Conn struct {
 	fd     int
 	rd, wr time.Time
@@ -123,6 +124,34 @@ func (c *Conn) Write(b []byte) (int, error) {
 		done += n
 	}
 	return done, nil
+}
+
+// tryChunk is the most TryWrite hands to the stack in one call.
+const tryChunk = 1024
+
+// TryWrite sends what the socket takes now, without waiting: one select,
+// then at most 1 KB. It returns 0 and no error when the socket cannot take
+// data; the caller keeps the rest and tries again later.
+func (c *Conn) TryWrite(b []byte) (int, error) {
+	if c.closed {
+		return 0, errClosed
+	}
+	if len(b) == 0 {
+		return 0, nil
+	}
+	ret := cready(c.fd, 1)
+	if ret < 0 {
+		return 0, cerr("select", ret)
+	}
+	if ret == 0 {
+		return 0, nil
+	}
+	n := min(len(b), tryChunk)
+	s := csend(c.fd, unsafe.Pointer(&b[0]), n)
+	if s < 0 {
+		return 0, cerr("send", cint(s))
+	}
+	return s, nil
 }
 
 // Close closes the socket.
