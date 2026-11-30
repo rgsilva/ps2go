@@ -97,7 +97,10 @@ func TestStartRead(t *testing.T) {
 		t.Fatal("second read started")
 	}
 	polls := 0
-	for {
+	for spin := 0; ; spin++ {
+		if spin > 1000 {
+			t.Fatal("read never finished")
+		}
 		done, err := f.ReadDone()
 		polls++
 		if err != nil {
@@ -160,7 +163,9 @@ func TestBusy(t *testing.T) {
 	w0 := HostWaits()
 	n := 0
 	for Busy() {
-		n++
+		if n++; n > 1000 {
+			t.Fatal("busy for ever")
+		}
 	}
 	if n != 3 || HostWaits() != w0 {
 		t.Fatalf("busy polls %d, waits %d", n, HostWaits()-w0)
@@ -178,7 +183,10 @@ func TestBusy(t *testing.T) {
 	if err := a.StartRead(p, 0); !errors.Is(err, ErrBusy) || HostWaits() != w0 {
 		t.Fatalf("StartRead during another read: %v, waits %d", err, HostWaits()-w0)
 	}
-	for {
+	for spin := 0; ; spin++ {
+		if spin > 1000 {
+			t.Fatal("read never finished")
+		}
 		if done, err := b.ReadDone(); done {
 			if err != nil || !bytes.Equal(q, data[100:200]) {
 				t.Fatal(err)
@@ -190,7 +198,10 @@ func TestBusy(t *testing.T) {
 	if err := a.StartRead(p, 0); err != nil {
 		t.Fatal(err)
 	}
-	for {
+	for spin := 0; ; spin++ {
+		if spin > 1000 {
+			t.Fatal("read never finished")
+		}
 		if done, err := a.ReadDone(); done {
 			if err == nil {
 				t.Fatal("failed read reported fine")

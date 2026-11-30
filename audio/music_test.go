@@ -20,6 +20,9 @@ func pump(t *testing.T, frames int) []int16 {
 		fake.now += 16000
 		before := fake.wr
 		Update()
+		if d := fake.wr - before; d > mask+1 {
+			t.Fatalf("ring moved %d frames in one update (wrapped?)", d)
+		}
 		for p := before; p != fake.wr; p++ {
 			k := (p & mask) * 2
 			out = append(out, fake.ring[k], fake.ring[k+1])

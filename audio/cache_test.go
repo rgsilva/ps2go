@@ -201,7 +201,10 @@ func TestFixedCacheNoAlloc(t *testing.T) {
 		id := SoundID(k % 32)
 		k++
 		if !c.Resident(id) && c.Prefetch(id) {
-			for c.PrefetchBusy() {
+			for spin := 0; c.PrefetchBusy(); spin++ {
+				if spin > 1000 {
+					t.Fatal("prefetch never finished")
+				}
 				c.PollPrefetch()
 			}
 		}
