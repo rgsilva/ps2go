@@ -162,6 +162,9 @@ type Renderer struct {
 	sx0, sx1     float32 // screen
 	sy0, sy1     float32
 	Stats        Stats
+	// Over all frames since ResetPeak: the most packet bytes one frame
+	// used, and the frames that dropped meshes for want of room.
+	PeakBytes, OverflowFrames int
 }
 
 // New allocates a renderer whose frames hold up to bytes of packets each
@@ -198,6 +201,10 @@ func (r *Renderer) SetFormat(f int) { r.format = f }
 // Begin starts a frame in the other buffer; the GS may still be reading
 // the previous one.
 func (r *Renderer) Begin() {
+	r.PeakBytes = max(r.PeakBytes, r.n*8)
+	if r.Stats.Overflow > 0 {
+		r.OverflowFrames++
+	}
 	r.cur ^= 1
 	r.base = uintptr(r.phys[r.cur])
 	if !r.cached {
@@ -206,6 +213,12 @@ func (r *Renderer) Begin() {
 	r.n, r.sent, r.tex0 = 0, 0, 0
 	r.Stats = Stats{}
 }
+
+// ResetPeak starts a new PeakBytes and OverflowFrames window.
+func (r *Renderer) ResetPeak() { r.PeakBytes, r.OverflowFrames = 0, 0 }
+
+// Capacity is the packet bytes one frame holds.
+func (r *Renderer) Capacity() int { return r.words * 8 }
 
 // Reserve makes room for meshes of up to n positions, so that Draw does
 // not allocate.
