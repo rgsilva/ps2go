@@ -41,10 +41,11 @@ $(BUILD)/audiotest.iso: $(BUILD)/audiotest.elf $(BUILD)/mus_a.mus
 
 # audio: SPU2 output recorded by PCSX2 (video capture with audio) while
 # audiotest runs, then analysed (tones, pan, volume, loop seam, crossfade,
-# stall, fade out). Own instance: PINE slot 28012 unless AUDIO_SLOT is set.
-AUDIO_SLOT ?= 28012
+# stall, fade out). Own instance: PINE slot 28012 + 10 x PS2GO_LANE unless
+# AUDIO_SLOT is set (a lane's runs need their own data directory and cards).
+AUDIO_SLOT ?= $(shell echo $$((28012 + 10 * $${PS2GO_LANE:-0})))
 check-audio: $(BUILD)/audiotest.elf $(BUILD)/audiotest.iso tests/audiotest.steps tools/pcsx2/audiocheck.py
-	@go test ./audio/... && \
+	@(ulimit -v 4000000 && go test -timeout 120s ./audio/...) && \
 	  $(PS2TEST) --pine-slot $(AUDIO_SLOT) --timeout 90 --log $(BUILD)/audiotest.log --visual tests/audiotest.steps --capture $(BUILD)/audiotest $< && \
 	  grep -aq 'AUDIOTEST PASS' $(BUILD)/audiotest.log && \
 	  ! grep -a 'AUDIOTEST FAIL' $(BUILD)/audiotest.log && \
