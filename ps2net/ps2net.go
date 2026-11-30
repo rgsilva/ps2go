@@ -106,6 +106,9 @@ func (d *Driver) Addr() (netip.Addr, error) {
 
 func (d *Driver) Socket(domain int, stype int, protocol int) (int, error) {
 	if protocol == ipprotoTLS {
+		if tlsConnectF == nil {
+			return -1, errNoTLS
+		}
 		return tlsNewSocket(), nil
 	}
 	fd := C.ps2go_socket(C.int(domain), C.int(stype), C.int(protocol))
@@ -124,7 +127,7 @@ func (d *Driver) Bind(sockfd int, ip netip.AddrPort) error {
 
 func (d *Driver) Connect(sockfd int, host string, ip netip.AddrPort) error {
 	if s := tlsGet(sockfd); s != nil {
-		return tlsConnect(s, host, ip)
+		return tlsConnectF(s, host, ip)
 	}
 	if ret := C.ps2go_connect(C.int(sockfd), toC(ip.Addr()), C.ushort(ip.Port())); ret < 0 {
 		return cerr("connect", ret)
@@ -156,7 +159,7 @@ func (d *Driver) Accept(sockfd int) (int, netip.AddrPort, error) {
 // looped inside); the net package calls again for the rest.
 func (d *Driver) Send(sockfd int, buf []byte, flags int, deadline time.Time) (int, error) {
 	if s := tlsGet(sockfd); s != nil {
-		return tlsSend(s, buf, deadline)
+		return tlsSendF(s, buf, deadline)
 	}
 	if len(buf) == 0 {
 		return 0, nil
@@ -173,7 +176,7 @@ func (d *Driver) Send(sockfd int, buf []byte, flags int, deadline time.Time) (in
 
 func (d *Driver) Recv(sockfd int, buf []byte, flags int, deadline time.Time) (int, error) {
 	if s := tlsGet(sockfd); s != nil {
-		return tlsRecv(s, buf, deadline)
+		return tlsRecvF(s, buf, deadline)
 	}
 	if len(buf) == 0 {
 		return 0, nil
@@ -193,7 +196,7 @@ func (d *Driver) Recv(sockfd int, buf []byte, flags int, deadline time.Time) (in
 
 func (d *Driver) Close(sockfd int) error {
 	if s := tlsGet(sockfd); s != nil {
-		return tlsClose(sockfd, s)
+		return tlsCloseF(sockfd, s)
 	}
 	if ret := C.ps2go_close(C.int(sockfd)); ret < 0 {
 		return cerr("close", ret)

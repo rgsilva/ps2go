@@ -34,6 +34,23 @@ var (
 	tlsNext    = tlsFdBase
 )
 
+// EnableTLS lets the net package open TLS sockets (net.DialTLS, https in
+// net/http). Without it a program carries none of the TLS code, its root
+// bundle and the crypto tables (about 1 MB).
+func EnableTLS() {
+	tlsConnectF, tlsSendF, tlsRecvF, tlsCloseF = tlsConnect, tlsSend, tlsRecv, tlsClose
+}
+
+// The TLS functions, set by EnableTLS.
+var (
+	tlsConnectF func(s *tlsSocket, host string, ip netip.AddrPort) error
+	tlsSendF    func(s *tlsSocket, buf []byte, deadline time.Time) (int, error)
+	tlsRecvF    func(s *tlsSocket, buf []byte, deadline time.Time) (int, error)
+	tlsCloseF   func(fd int, s *tlsSocket) error
+)
+
+var errNoTLS = errors.New("ps2net: TLS not enabled (ps2net.EnableTLS)")
+
 // TLSConfig is applied to every TLS socket the net package opens (for
 // InsecureSkipVerify, RootCAs, Time); ServerName is set per connection.
 var TLSConfig tls13.Config
