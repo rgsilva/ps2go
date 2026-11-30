@@ -1,0 +1,28 @@
+# video480p: every mode by pad, a screenshot of each, the safety revert, Circle.
+until V480 mode=480i-field
+shot build/video480p-480i-field
+pad square 0.3
+until V480 mode=480i-frame
+shot build/video480p-480i-frame
+pad start 0.3
+pad triangle 0.3
+until V480 mode=480p
+shot build/video480p-480p
+pad start 0.3
+pad l1 0.3
+until V480 mode=448p
+shot build/video480p-448p
+pad start 0.3
+pad cross 0.3
+until V480 mode=480i-field
+pad start 0.3
+# no Start: back to the kept mode after 10 s
+pad triangle 0.3
+until V480 revert from=480p to=480i-field
+until V480 mode=480i-field
+pad triangle 0.3
+until V480 enter mode=480p
+pad start 0.3
+pad circle 0.3
+until V480 enter mode=480i-field
+sleep 1

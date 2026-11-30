@@ -6,7 +6,8 @@ include ps2.mk
 BUILD = build
 SOURCES := $(shell find . \( -name '*.go' -o -name '*.c' -o -name '*.fnt' \) -not -path './$(BUILD)/*')
 
-.PHONY: all check check-padtest check-nettest check-mctest check-audio irx run-smoke audiotest-data
+.PHONY: all check check-padtest check-nettest check-mctest check-audio irx run-smoke audiotest-data \
+	video480p iso-video480p check-video480p
 .DELETE_ON_ERROR:
 
 all: $(BUILD)/smoke.elf
@@ -98,3 +99,26 @@ check: $(BUILD)/smoke.elf $(BUILD)/fiotest.elf $(BUILD)/fiotest.dat $(BUILD)/fio
 
 run-smoke: $(BUILD)/smoke.elf
 	$(PS2TEST) --run $<
+
+# video480p: a test card that switches between 480i and 480p while running
+# (examples/video480p); `make iso-video480p` writes the disc image and the
+# instructions text for the console.
+video480p: $(BUILD)/video480p.elf
+iso-video480p: $(BUILD)/video480p.iso $(BUILD)/video480p.txt
+
+$(BUILD)/video480p.elf: $(SOURCES) $(PS2GO_IRX) Makefile ps2.mk
+	$(call ps2go_build,$@,./examples/video480p)
+
+$(BUILD)/video480p.iso: $(BUILD)/video480p.elf
+	$(MKISO) -v VIDEO480P $@ $<
+
+$(BUILD)/video480p.txt: tests/video480p.txt
+	@mkdir -p $(BUILD)
+	cp $< $@
+
+# Every mode by pad in PCSX2 (steps file), screenshots build/video480p-<mode>.png,
+# then the log, CRTC lines and screenshots checked; then the disc boots.
+check-video480p: $(BUILD)/video480p.elf $(BUILD)/video480p.iso tests/video480p.steps tools/pcsx2/videocheck.py
+	$(PS2TEST) --timeout 150 --log $(BUILD)/video480p.log --visual tests/video480p.steps $<
+	$(PYTHON) tools/pcsx2/videocheck.py $(BUILD)/video480p.log $(BUILD)
+	$(PS2TEST) --until 'V480 mode=480i-field' --timeout 60 --elf $< $(BUILD)/video480p.iso

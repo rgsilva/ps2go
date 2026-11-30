@@ -1,0 +1,73 @@
+VIDEO480P - TEST OF 480p OUTPUT ON THE PS2
+==========================================
+
+Purpose
+  Find out if your PS2 to HDMI adapter and your TV show a 640x480
+  progressive (480p) picture, and how it compares with the 480i picture
+  of the game.
+
+Start
+  Boot video480p.iso on the console (modchip), or send video480p.elf with
+  ps2link. The program starts in 480i, the same mode as the game.
+  Use pad 1.
+
+Buttons
+  Cross     480i, field mode, 640x448. This is the mode of the game.
+  Square    480i, frame mode. The picture has only 640x224 lines. Each
+            line shows twice. No flicker, but half the vertical detail.
+  Triangle  480p progressive, 640x480.
+  L1        480p progressive, but the picture has 640x448 lines. It sits
+            in the middle of the 480 lines (about 16 black lines at the
+            top and at the bottom).
+  Circle    Go back to the previous mode.
+  Start     Keep the new mode.
+
+Safety
+  After each change, the program shows a red bar at the bottom:
+  "Press Start within 10 s to keep this mode". If you do not press Start,
+  the program goes back to the last mode you kept. If the screen is black
+  in 480p, wait 10 seconds. The 480i picture comes back by itself.
+
+Before you start
+  Open the console System Configuration. Set "Component Video Out" to
+  "Y Cb/Pb Cr/Pr" if the adapter uses the component (green/blue/red)
+  plugs. The "RGB" setting can give a green picture, wrong colours or no
+  picture in 480p. Try the other setting if the colours are wrong.
+
+What to look at (in each mode)
+  Border         A white line of 1 pixel must show on all four edges.
+                 Count which edges are cut off. The small ticks along the
+                 edges are 16 pixels apart (long ticks: 64 pixels).
+  Corners        Four squares: red (top left), green (top right), blue
+                 (bottom left), yellow (bottom right). All four must show.
+  Shapes         Circle 96x96, ellipse 106x96, square 96x96. Which one
+                 looks round on your screen? The pixels are not square:
+                 on a 4:3 picture the ellipse should look round.
+  h-lines        Lines of 1 pixel. In 480i they flicker or shimmer. In
+                 480p they must be steady.
+  v-lines and checker
+                 Must be sharp, with no blur and no moire. This shows if
+                 the adapter scales the picture.
+  Colour bars and the two ramps
+                 The upper ramp has bands (16-bit colour). The lower ramp
+                 uses the dither of the game and must be smoother.
+  Text           12 px text with the pad icons, then 13 px and 14 px.
+                 Can you read it? Does it shimmer?
+  Moving bar     It moves 4 pixels each frame. It must move smoothly,
+                 with no tear and no jumps.
+  Numbers        The line near the bottom shows the mode, the frame
+                 buffer size, "vsync" (about 59.94 per second) and
+                 "dropped" (must be 0).
+  VRAM           The numbers show the memory the screen takes. 480p takes
+                 240 KB more than 480i (1920 KB against 1680 KB).
+
+What to tell me
+  Take one photo of each mode: Cross, Square, Triangle, L1. A phone photo
+  is enough. Keep the whole screen in the photo.
+  Also write:
+   - Did the screen go black in 480p? Did the adapter show its own
+     message or a light for the resolution?
+   - Did the colours look right?
+   - Which edges are cut off, and by how many ticks?
+   - In 480p, do the h-lines stay steady?
+   - Is the text easier to read in 480p than in 480i?

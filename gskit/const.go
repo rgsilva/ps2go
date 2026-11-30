@@ -42,4 +42,11 @@ const (
 	GS_INTERLACED    = 0x01
 	GS_FIELD         = 0x00 // reads every other line
 	GS_FRAME         = 0x01 // reads every line
+
+	// Video modes (SetMode). The mode fixes the signal and where the
+	// display window starts; Width and Height set the frame buffer.
+	GS_MODE_NTSC     = 0x02
+	GS_MODE_PAL      = 0x03
+	GS_MODE_DTV_480P = 0x50 // 27 MHz progressive, 720x480 active
+	GS_MODE_DTV_576P = 0x53
 )
