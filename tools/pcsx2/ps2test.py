@@ -400,7 +400,7 @@ def main():
         overrides.update(visual.CAPTURE_OVERRIDES)
     for item in args.ini:
         k, v = item.split("=", 1)
-        sec, key = k.rsplit(".", 1)
+        sec, key = k.split(".", 1)  # sections have no dots, keys may (IOP.cdvd)
         overrides[(sec, key)] = v
     if args.net:
         name.append("net")

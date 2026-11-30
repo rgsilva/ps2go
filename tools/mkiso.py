@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write a bootable PlayStation 2 CD image: an ISO 9660 level 1 filesystem
+"""Write a bootable PlayStation 2 CD or DVD image: an ISO 9660 level 1 filesystem
 with SYSTEM.CNF (BOOT2 pointing at the ELF) and the ELF, plus any extra
 files, all in the root directory (any number of sectors) with 8.3 uppercase names. The ELF is laid
 out first on the disc. Pure Python, no dependencies.
@@ -9,6 +9,10 @@ out first on the disc. Pure Python, no dependencies.
 
 The first 16 sectors, where retail discs carry Sony's license data, are
 left zero: a modchip (or an emulator) does not need them.
+
+The same image boots from CD or DVD media. On DVD media the console's
+cdvdman ignores the path table location in the volume descriptor and reads
+the L path table from sector 257, so the path tables are at 257 and 258.
 """
 import argparse
 import os
@@ -19,6 +23,7 @@ import time
 
 SECTOR = 2048
 SYSTEM_ID = b"PLAYSTATION"
+DVD_PATH_TABLE = 257  # L path table sector that cdvdman reads on DVD media
 
 
 def both16(n):
@@ -93,11 +98,12 @@ def build(out, elf, extras, volume, elf_name):
         if size >= 1 << 32:
             sys.exit(f"{name.decode()}: 4 GiB or more")
 
-    # Layout: 0-15 system area, 16 PVD, 17 terminator, 18 path table (L),
-    # 19 path table (M), 20.. root directory, then file data. A directory
-    # record does not cross a sector: the root's size comes from a first
-    # pass with placeholder extents.
-    pvd_sector, term_sector, ptl_sector, ptm_sector, root_sector = 16, 17, 18, 19, 20
+    # Layout: 0-15 system area, 16 PVD, 17 terminator, 18-256 zero,
+    # 257 path table (L), 258 path table (M), 259.. root directory, then
+    # file data. A directory record does not cross a sector: the root's size
+    # comes from a first pass with placeholder extents.
+    pvd_sector, term_sector = 16, 17
+    ptl_sector, ptm_sector, root_sector = DVD_PATH_TABLE, DVD_PATH_TABLE + 1, DVD_PATH_TABLE + 2
 
     def root_dir(placed, root_size):
         out = bytearray()
@@ -152,6 +158,7 @@ def build(out, elf, extras, volume, elf_name):
         f.write(b"\x00" * (pvd_sector * SECTOR))
         f.write(pvd)
         f.write(pad(b"\xffCD001\x01", SECTOR, b"\x00"))
+        f.write(b"\x00" * (ptl_sector * SECTOR - f.tell()))
         f.write(pad(path_table(root_sector, False), SECTOR, b"\x00"))
         f.write(pad(path_table(root_sector, True), SECTOR, b"\x00"))
         f.write(root)
