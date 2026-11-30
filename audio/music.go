@@ -256,7 +256,7 @@ func (s *stream) fill() {
 // a buffer. A program that starts its own reads (fio.StartRead) leaves the
 // service free while this is true, so Update can start the music's read.
 func MusicReadWanted() bool {
-	return musicOn && (cur.wantsRead() || nxt.wantsRead())
+	return musicOn && sysFeedAlive() && (cur.wantsRead() || nxt.wantsRead())
 }
 
 // next returns the 16*channels bytes of the next group, or nil when the
