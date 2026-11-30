@@ -219,3 +219,88 @@ func TestFixedCacheNoAlloc(t *testing.T) {
 		t.Fatal("no eviction exercised")
 	}
 }
+
+// A NewBankCache cache gives its few slots to the bank's sounds on first
+// use and allocates nothing after it is made.
+func TestBankCacheSlots(t *testing.T) {
+	setup(t, 0)
+	var sounds []snd.Sound
+	for i := 0; i < 40; i++ {
+		sounds = append(sounds, snd.Sound{Name: "s" + string(rune('a'+i)) + ".wav", Rate: 22050, PCM: make([]int16, 28*(20+i))})
+	}
+	path := t.TempDir() + "/t.snd"
+	if err := os.WriteFile(path, snd.BuildBank(sounds), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b, err := OpenBank("host:" + path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := NewBankCache(0, b, 6)
+	if c.Sounds() != 40 || c.Slots() != 0 {
+		t.Fatalf("sounds %d slots %d", c.Sounds(), c.Slots())
+	}
+	if c.RegisterIndex(b, 7) != 7 || c.Register(b, b.Name(9)) != 9 || c.AddBlob("x", blobOf(28), 22050, 28) != NoSound {
+		t.Fatal("registration on a bank cache")
+	}
+	if string(c.NameBytes(3)) != b.Name(3) || c.Name(3) != b.Name(3) || c.Resident(3) {
+		t.Fatal("name or residency before use")
+	}
+	// Six sounds play at once: all slots are pinned.
+	for i := 0; i < 6; i++ {
+		if !c.Play(SoundID(i), 1, 0).Valid() {
+			t.Fatalf("play %d", i)
+		}
+	}
+	if c.Play(6, 1, 0).Valid() || c.Resident(6) {
+		t.Fatal("a seventh sound took the slot of a playing one")
+	}
+	fake.now += 10000000
+	if !c.Play(6, 1, 0).Valid() || !c.Resident(6) || c.Slots() != 6 {
+		t.Fatal("slot not given again after the sounds ended")
+	}
+	if c.Resident(0) {
+		t.Fatal("the least recently used sound kept its slot")
+	}
+	if !c.Prefetch(20) {
+		t.Fatal("prefetch")
+	}
+	for i := 0; i < 5 && !c.Resident(20); i++ {
+		c.PollPrefetch()
+	}
+	if !c.Resident(20) {
+		t.Fatal("prefetched sound not resident")
+	}
+	k := 0
+	n := testing.AllocsPerRun(50, func() {
+		id := SoundID(k % 40)
+		k++
+		if !c.Resident(id) && c.Prefetch(id) {
+			for spin := 0; c.PrefetchBusy(); spin++ {
+				if spin > 1000 {
+					t.Fatal("prefetch never finished")
+				}
+				c.PollPrefetch()
+			}
+		}
+		fake.now += 10000000
+		c.Play(SoundID((k*7)%40), 1, 0)
+		c.Free(SoundID((k * 3) % 40))
+		c.NameBytes(id)
+	})
+	if n != 0 {
+		t.Fatalf("frame work allocated %v", n)
+	}
+	seen := 0
+	for i := 0; i < 40; i++ {
+		if s := c.ref(SoundID(i)); s >= 0 {
+			if c.ents[s].sid != SoundID(i) {
+				t.Fatalf("slot %d names sound %d, not %d", s, c.ents[s].sid, i)
+			}
+			seen++
+		}
+	}
+	if seen != 6 {
+		t.Fatalf("%d sounds hold slots, want 6", seen)
+	}
+}

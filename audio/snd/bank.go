@@ -1,6 +1,7 @@
 package snd
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"sort"
@@ -231,6 +232,23 @@ func (ix *Index) Find(key string) int {
 			}
 		}
 		switch {
+		case c == 0:
+			return m
+		case c < 0:
+			lo = m + 1
+		default:
+			hi = m
+		}
+	}
+	return -1
+}
+
+// FindBytes is Find with the key as bytes.
+func (ix *Index) FindBytes(key []byte) int {
+	lo, hi := 0, ix.count
+	for lo < hi {
+		m := (lo + hi) / 2
+		switch c := bytes.Compare(ix.name(m), key); {
 		case c == 0:
 			return m
 		case c < 0:

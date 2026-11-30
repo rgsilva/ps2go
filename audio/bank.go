@@ -73,6 +73,10 @@ func (b *Bank) Name(i int) string { return b.ix.Name(i) }
 func (b *Bank) NameBytes(i int) []byte { return b.ix.NameBytes(i) }
 func (b *Bank) Find(name string) int   { return b.ix.Find(snd.Key(name)) }
 
+// FindKey returns the index of the sound whose key (snd.Key) is key, or -1.
+// It does not allocate.
+func (b *Bank) FindKey(key []byte) int { return b.ix.FindBytes(key) }
+
 // read returns the blob of sound i in the bank's scratch buffer (valid until
 // the next read).
 func (b *Bank) read(i int) ([]byte, error) {

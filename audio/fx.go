@@ -22,6 +22,7 @@ type Voice struct {
 func (v Voice) Valid() bool { return v.serial != 0 }
 
 type entry struct {
+	sid     SoundID // NewBankCache: the sound in this slot
 	name    string
 	bank    *Bank
 	idx     int
@@ -66,6 +67,8 @@ type Cache struct {
 	pf                      prefetchState
 	old                     []int32 // compaction scratch
 	fixed                   bool    // NewCacheN: the tables never grow
+	bank                    *Bank   // NewBankCache: SoundID i is the bank's sound i
+	slotOf                  []int16 // NewBankCache: sound -> entry, -1 none
 }
 
 // full reports a fixed cache whose table of sounds is full.
@@ -95,6 +98,92 @@ func NewCacheN(budget, max int) *Cache {
 	c.old = make([]int32, 0, max)
 	c.pf.buf = alignedBuf(PrefetchMax)
 	return c
+}
+
+// NewBankCache makes a cache for the sounds of bank b: SoundID i is the
+// bank's sound i (no registration). The state of a sound lives in one of
+// slots entries, given on first use; when all are taken, the least recently
+// used one is given again (dropped from SPU RAM first if it is there and not
+// playing). It allocates nothing afterwards.
+func NewBankCache(budget int, b *Bank, slots int) *Cache {
+	slots = min(max(slots, 1), 32767)
+	c := NewCacheN(budget, slots)
+	c.bank = b
+	c.slotOf = make([]int16, b.Len())
+	for i := range c.slotOf {
+		c.slotOf[i] = -1
+	}
+	return c
+}
+
+// Sounds is the number of SoundIDs: registered sounds, or the bank's sounds
+// for NewBankCache.
+func (c *Cache) Sounds() int {
+	if c.slotOf != nil {
+		return len(c.slotOf)
+	}
+	return len(c.ents)
+}
+
+// Slots is the number of entries in use (registered sounds, or slots given).
+func (c *Cache) Slots() int { return len(c.ents) }
+
+// ref returns the entry of id, or -1 (out of range, or no slot yet).
+func (c *Cache) ref(id SoundID) int {
+	if id < 0 || int(id) >= c.Sounds() {
+		return -1
+	}
+	if c.slotOf == nil {
+		return int(id)
+	}
+	return int(c.slotOf[id])
+}
+
+// take is ref that gives a slot to a NewBankCache sound without one. It
+// returns -1 when every slot holds a playing sound.
+func (c *Cache) take(id SoundID) int {
+	s := c.ref(id)
+	if s >= 0 || c.slotOf == nil || id < 0 || int(id) >= len(c.slotOf) {
+		return s
+	}
+	if n := len(c.ents); n < cap(c.ents) {
+		c.ents = c.ents[:n+1]
+		s = n
+		c.ents[s].audID = c.nextAud
+		c.nextAud++
+	} else {
+		if s = c.victim(); s < 0 {
+			return -1
+		}
+		c.slotOf[c.ents[s].sid] = -1
+	}
+	be := c.bank.ix.Entry(int(id))
+	e := &c.ents[s]
+	e.sid, e.bank, e.idx = id, c.bank, int(id)
+	e.size = int(be.Size) - snd.BlobHeader
+	e.durUS = int64(be.Frames)*1000000/int64(be.Rate) + 8000
+	e.loop, e.res, e.addr, e.lastUse, e.busyEnd = be.Loop, false, 0, 0, 0
+	c.slotOf[id] = int16(s)
+	return s
+}
+
+// victim returns the slot to give again: the least recently used one not
+// in SPU RAM, else the least recently used resident one not playing (dropped).
+func (c *Cache) victim() int {
+	best := -1
+	for i := range c.ents {
+		if !c.ents[i].res && (best < 0 || c.ents[i].lastUse < c.ents[best].lastUse) {
+			best = i
+		}
+	}
+	if best >= 0 {
+		return best
+	}
+	if best = c.lru(sysNowUS()); best >= 0 {
+		c.drop(best)
+		c.evict++
+	}
+	return best
 }
 
 func cacheReboot() {
@@ -131,6 +220,12 @@ func (c *Cache) Register(b *Bank, name string) SoundID {
 	if i < 0 {
 		return NoSound
 	}
+	if c.slotOf != nil {
+		if b != c.bank {
+			return NoSound
+		}
+		return SoundID(i)
+	}
 	for j := range c.ents {
 		if c.ents[j].bank == b && c.ents[j].idx == i {
 			return SoundID(j)
@@ -148,7 +243,7 @@ func (c *Cache) Register(b *Bank, name string) SoundID {
 
 // AddBlob registers a sound given as an upload blob (snd.Blob).
 func (c *Cache) AddBlob(name string, blob []byte, rate, frames int) SoundID {
-	if c.full() {
+	if c.full() || c.slotOf != nil {
 		return NoSound
 	}
 	raw := alignedBuf(len(blob))
@@ -162,7 +257,16 @@ func (c *Cache) AddBlob(name string, blob []byte, rate, frames int) SoundID {
 // RegisterIndex adds sound i of bank (no upload, no copy of its name).
 // It returns NoSound when i is out of range or the cache is full.
 func (c *Cache) RegisterIndex(b *Bank, i int) SoundID {
-	if i < 0 || i >= b.Len() || c.full() {
+	if i < 0 || i >= b.Len() {
+		return NoSound
+	}
+	if c.slotOf != nil {
+		if b != c.bank {
+			return NoSound
+		}
+		return SoundID(i)
+	}
+	if c.full() {
 		return NoSound
 	}
 	e := b.ix.Entry(i)
@@ -174,6 +278,9 @@ func (c *Cache) RegisterIndex(b *Bank, i int) SoundID {
 
 // Name returns the name of a registered sound.
 func (c *Cache) Name(id SoundID) string {
+	if c.slotOf != nil {
+		return c.bank.Name(int(id))
+	}
 	if e := &c.ents[id]; e.name == "" && e.bank != nil {
 		return e.bank.Name(e.idx)
 	}
@@ -183,6 +290,9 @@ func (c *Cache) Name(id SoundID) string {
 // NameBytes returns the name of a registered sound without a copy (valid
 // while its bank is open).
 func (c *Cache) NameBytes(id SoundID) []byte {
+	if c.slotOf != nil {
+		return c.bank.NameBytes(int(id))
+	}
 	if e := &c.ents[id]; e.bank != nil {
 		return e.bank.NameBytes(e.idx)
 	}
@@ -190,7 +300,10 @@ func (c *Cache) NameBytes(id SoundID) []byte {
 }
 
 // Resident reports whether the sound is in SPU RAM.
-func (c *Cache) Resident(id SoundID) bool { return c.ents[id].res }
+func (c *Cache) Resident(id SoundID) bool {
+	s := c.ref(id)
+	return s >= 0 && c.ents[s].res
+}
 
 func (c *Cache) blob(e *entry) ([]byte, error) {
 	if e.raw != nil {
@@ -250,24 +363,32 @@ func (c *Cache) upload(i int, blob []byte) error {
 }
 
 // ensure makes the sound resident, evicting as needed.
-func (c *Cache) ensure(id SoundID) error { return c.ensureBlob(id, nil) }
+func (c *Cache) ensure(id SoundID) error {
+	_, err := c.ensureBlob(id, nil)
+	return err
+}
 
 // ensureBlob is ensure with the sound's upload blob already read (or nil).
-func (c *Cache) ensureBlob(id SoundID, blob []byte) error {
+// It returns the sound's entry.
+func (c *Cache) ensureBlob(id SoundID, blob []byte) (int, error) {
 	if !ensure() {
-		return ErrNotInit
+		return -1, ErrNotInit
 	}
-	e := &c.ents[id]
+	s := c.take(id)
+	if s < 0 {
+		return -1, ErrNoSpace
+	}
+	e := &c.ents[s]
 	c.tick++
 	e.lastUse = c.tick
 	if e.res {
-		return nil
+		return s, nil
 	}
 	now := sysNowUS()
 	for c.live+e.size > c.budget {
 		v := c.lru(now)
 		if v < 0 {
-			return ErrNoSpace
+			return -1, ErrNoSpace
 		}
 		c.drop(v)
 		c.evict++
@@ -276,13 +397,13 @@ func (c *Cache) ensureBlob(id SoundID, blob []byte) error {
 		for c.top()+e.size > SPUCapacity {
 			v := c.lru(now)
 			if v < 0 {
-				return ErrNoSpace
+				return -1, ErrNoSpace
 			}
 			c.drop(v)
 			c.evict++
 		}
 	}
-	return c.upload(int(id), blob)
+	return s, c.upload(s, blob)
 }
 
 // compactNow uploads every resident sound again, packed, when none plays.
@@ -328,14 +449,14 @@ type prefetchState struct {
 // a sound already in SPU RAM, over PrefetchMax bytes (use Preload), not from
 // a bank, or while another prefetch is in flight.
 func (c *Cache) Prefetch(id SoundID) bool {
-	if id < 0 || int(id) >= len(c.ents) || c.pf.active || !ensure() {
+	if id < 0 || int(id) >= c.Sounds() || c.pf.active || !ensure() || c.Resident(id) {
 		return false
 	}
-	e := &c.ents[id]
-	if e.res || e.raw != nil || e.bank == nil {
+	b, idx := c.source(id)
+	if b == nil {
 		return false
 	}
-	ent := e.bank.ix.Entry(e.idx)
+	ent := b.ix.Entry(idx)
 	n := int(ent.Size)
 	if n > PrefetchMax {
 		return false
@@ -346,11 +467,22 @@ func (c *Cache) Prefetch(id SoundID) bool {
 		}
 		c.pf.buf = alignedBuf(PrefetchMax)
 	}
-	if e.bank.f.StartRead(c.pf.buf[:n], int64(ent.Off)) != nil {
+	if b.f.StartRead(c.pf.buf[:n], int64(ent.Off)) != nil {
 		return false
 	}
 	c.pf.active, c.pf.id, c.pf.n = true, id, n
 	return true
+}
+
+// source returns the bank and index of a sound read from a bank.
+func (c *Cache) source(id SoundID) (*Bank, int) {
+	if c.slotOf != nil {
+		return c.bank, int(id)
+	}
+	if e := &c.ents[id]; e.raw == nil && e.bank != nil {
+		return e.bank, e.idx
+	}
+	return nil, 0
 }
 
 // PrefetchBusy reports whether a prefetch read is in flight.
@@ -362,13 +494,13 @@ func (c *Cache) PollPrefetch() {
 	if !c.pf.active {
 		return
 	}
-	e := &c.ents[c.pf.id]
-	done, err := e.bank.f.ReadDone()
+	b, _ := c.source(c.pf.id)
+	done, err := b.f.ReadDone()
 	if !done {
 		return
 	}
 	c.pf.active = false
-	if err != nil || e.res {
+	if err != nil || c.Resident(c.pf.id) {
 		return
 	}
 	c.ensureBlob(c.pf.id, c.pf.buf[:c.pf.n])
@@ -376,9 +508,8 @@ func (c *Cache) PollPrefetch() {
 
 // Free drops a sound from SPU RAM (it stays registered).
 func (c *Cache) Free(id SoundID) {
-	e := &c.ents[id]
-	if e.res {
-		c.drop(int(id))
+	if s := c.ref(id); s >= 0 && c.ents[s].res {
+		c.drop(s)
 	}
 }
 
@@ -397,14 +528,15 @@ func init() {
 // returned Voice is invalid when the sound was dropped (no free voice, no
 // room, or the audio is not running).
 func (c *Cache) Play(id SoundID, vol, pan float32) Voice {
-	if id < 0 || int(id) >= len(c.ents) {
+	if id < 0 || int(id) >= c.Sounds() {
 		return Voice{}
 	}
-	if err := c.ensure(id); err != nil {
+	s, err := c.ensureBlob(id, nil)
+	if err != nil {
 		c.dropped++
 		return Voice{}
 	}
-	e := &c.ents[id]
+	e := &c.ents[s]
 	now := sysNowUS()
 	v := vol * master * fxVol
 	if v > 1 {
@@ -426,7 +558,7 @@ func (c *Cache) Play(id SoundID, vol, pan float32) Voice {
 		sysVoiceVol(ch, l, r)
 		if got := sysPlay(ch, e.audID); got >= 0 {
 			c.serial++
-			c.voices[ch] = voiceState{end: now + e.durUS, serial: c.serial, ent: int32(id)}
+			c.voices[ch] = voiceState{end: now + e.durUS, serial: c.serial, ent: int32(s)}
 			if end := now + e.durUS; end > e.busyEnd {
 				e.busyEnd = end
 			}

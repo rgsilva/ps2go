@@ -63,6 +63,11 @@ func TestBank(t *testing.T) {
 	if ix.Find("zzz.wav") != -1 || ix.Find("a") != -1 {
 		t.Fatal("found a missing name")
 	}
+	for i, k := range []string{"a.wav", "effect/b.wav", "a", "b.wav", "zzz.wav", ""} {
+		if got, want := ix.FindBytes([]byte(k)), ix.Find(k); got != want || (i < 2 && got != i) {
+			t.Fatalf("FindBytes(%q) %d, Find %d", k, got, want)
+		}
+	}
 }
 
 func TestMusicLoop(t *testing.T) {
