@@ -21,3 +21,14 @@ var Pixel []byte
 //go:align 16
 //go:embed ui.fnt
 var UI []byte
+
+// UI13 and UI12 are the same face at 13 and 12 px (mkuifont.py), the
+// smaller UI sizes; draw them at scale 1.
+//
+//go:align 16
+//go:embed ui13.fnt
+var UI13 []byte
+
+//go:align 16
+//go:embed ui12.fnt
+var UI12 []byte
