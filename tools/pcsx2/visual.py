@@ -105,13 +105,14 @@ def host_ip():
         s.close()
 
 
-def net_overrides():
-    """NET_OVERRIDES plus the hosts entry for this machine."""
+def net_overrides(host_addr=None):
+    """NET_OVERRIDES plus the hosts entry for this machine (host_addr:
+    the address the guest gets for HOST_NAME, default the host adapter's)."""
     o = dict(NET_OVERRIDES)
     o[("DEV9/Eth/Hosts", "Count")] = "1"
     o[("DEV9/Eth/Hosts/Host0", "Url")] = HOST_NAME
     o[("DEV9/Eth/Hosts/Host0", "Desc")] = "the harness host"
-    o[("DEV9/Eth/Hosts/Host0", "Address")] = host_ip()
+    o[("DEV9/Eth/Hosts/Host0", "Address")] = host_addr or host_ip()
     o[("DEV9/Eth/Hosts/Host0", "Enabled")] = "true"
     return o
 
@@ -214,18 +215,28 @@ class NetHelpers:
         shutil.rmtree(self.tmp, ignore_errors=True)
 
 
-def prepare_datadir(pcsx2_dir, name, overrides):
+def prepare_datadir(pcsx2_dir, name, overrides, private_cards=None):
     """A second PCSX2 data directory (data-<name>): the BIOS and memory
     cards of the harness one (linked, never copied), its ini with the
-    overrides {(section, key): value}. Refreshed on every run. Returns its
-    path."""
+    overrides {(section, key): value}. Refreshed on every run. With
+    private_cards the memory cards are the directory's own: copied from the
+    harness ones when missing (private_cards="fresh": copied again). Returns
+    its path."""
     src = os.path.join(pcsx2_dir, "data")
     dst = os.path.join(pcsx2_dir, "data-" + name)
     for sub in ("inis", "snaps", "logs", "cache"):
         os.makedirs(os.path.join(dst, "PCSX2", sub), exist_ok=True)
     for sub in ("bios", "memcards", "resources"):
         link = os.path.join(dst, "PCSX2", sub)
-        if not os.path.lexists(link):
+        if sub == "memcards" and private_cards:
+            if os.path.islink(link):
+                raise RuntimeError(f"{link} is a link to the shared cards: use another data directory")
+            os.makedirs(link, exist_ok=True)
+            for card in os.listdir(os.path.join(src, "PCSX2", sub)):
+                target = os.path.join(link, card)
+                if private_cards == "fresh" or not os.path.exists(target):
+                    shutil.copyfile(os.path.join(src, "PCSX2", sub, card), target)
+        elif not os.path.lexists(link):
             os.symlink(os.path.join("..", "..", "data", "PCSX2", sub), link)
     with open(os.path.join(src, "PCSX2", "inis", "PCSX2.ini")) as f:
         lines = f.read().splitlines()

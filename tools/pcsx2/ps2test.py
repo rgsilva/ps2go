@@ -17,6 +17,11 @@ takes a screenshot and compares it with the reference NAME.png next to the
 steps file (--update writes the references instead). The verdict is FAIL when
 a screenshot is blank or differs from its reference by more than TOL percent
 of 16x16 cells.
+
+Several runs at once: --lane N (or PS2GO_LANE) gives a run its own PINE slot,
+data directory and memory cards; with --net also pass --no-net-helpers (the
+helper servers use fixed ports) and, for a server on another address,
+--host-addr. See HANDOVER.md, "Test lanes".
 """
 import argparse
 import os
@@ -122,18 +127,37 @@ def read_block(pine, addr):
 
 
 def start_xvfb():
-    for n in range(90, 200):
+    """Xvfb on a free display. Runs that start together begin at different
+    display numbers, and a server that lost the race for a number (it exits
+    within a moment) is replaced by one on the next number."""
+    first = os.getpid() % 100
+    for k in range(100):
+        n = 90 + (first + k) % 100
         if os.path.exists(f"/tmp/.X{n}-lock"):
             continue
         p = subprocess.Popen(["Xvfb", f":{n}", "-screen", "0", "640x480x24", "-nolisten", "tcp"],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        for _ in range(50):
-            if os.path.exists(f"/tmp/.X11-unix/X{n}"):
-                return p, f":{n}"
+        path = f"/tmp/.X11-unix/X{n}"
+        up = False
+        for _ in range(60):
             if p.poll() is not None:
                 break
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                s.connect(path)
+                up = True
+            except OSError:
+                pass
+            finally:
+                s.close()
+            if up:
+                time.sleep(0.4)  # a server that lost the race exits by now
+                if p.poll() is None:
+                    return p, f":{n}"
+                break
             time.sleep(0.1)
-        p.kill()
+        if p.poll() is None:
+            p.kill()
     raise RuntimeError("could not start Xvfb")
 
 
@@ -310,7 +334,18 @@ def main():
                     help="enable the emulated ethernet (DEV9, PCSX2's Sockets backend: DHCP, TCP/UDP through the host)")
     ap.add_argument("--until-timeout", type=float, default=0, metavar="SECS",
                     help="with --visual: TIMEOUT when one `until` step waits longer than SECS")
-    ap.add_argument("--pine-slot", type=int, default=28011, help="PINE slot of the PCSX2 instance (default 28011)")
+    ap.add_argument("--pine-slot", type=int, default=None, help="PINE slot of the PCSX2 instance (default 28011 + 10 * lane)")
+    ap.add_argument("--lane", type=int, default=int(os.environ.get("PS2GO_LANE", "0")), metavar="N",
+                    help="test lane (env PS2GO_LANE, default 0): lets several runs go at once. Lane N > 0 takes "
+                         "PINE slot 28011 + 10N (own data directory), its own copy of the memory cards, and "
+                         "no network helper servers; lane 0 behaves as always")
+    ap.add_argument("--no-net-helpers", action="store_true",
+                    help="with --net: do not start the echo/HTTP/HTTPS/image/GoKart servers on their fixed ports "
+                         "(a program that talks to its own server needs none)")
+    ap.add_argument("--host-addr", metavar="IP", default=os.environ.get("PS2GO_HOST_ADDR"),
+                    help="with --net: the address the guest gets for host.ps2go (default: this machine's LAN address; "
+                         "env PS2GO_HOST_ADDR)")
+    ap.add_argument("--fresh-card", action="store_true", help="with --lane N: copy the harness memory cards again")
     ap.add_argument("--capture", metavar="PREFIX",
                     help="with --visual: record the emulator's video and SPU2 audio (PCSX2's own capture, in sync) "
                          "between the steps `audio start` and `audio stop`; writes PREFIX.mkv and PREFIX.wav (48 kHz stereo)")
@@ -319,6 +354,8 @@ def main():
     ap.add_argument("-q", "--quiet", action="store_true", help="only print the verdict line")
     args = ap.parse_args()
 
+    if args.pine_slot is None:
+        args.pine_slot = 28011 + 10 * args.lane
     elf = os.path.abspath(args.elf)
     disc = elf.lower().endswith(".iso")
     binary = os.path.join(args.pcsx2_dir, "squashfs-root", "usr", "bin", "pcsx2-qt")
@@ -367,15 +404,19 @@ def main():
         overrides[(sec, key)] = v
     if args.net:
         name.append("net")
-        overrides.update(visual.net_overrides())
+        overrides.update(visual.net_overrides(args.host_addr))
     if args.pine_slot != 28011:
         # Another slot means another PCSX2 may run at the same time:
         # its own data directory, its own PINE socket.
         name.append(f"slot{args.pine_slot}")
         overrides[("EmuCore", "PINESlot")] = str(args.pine_slot)
-    datadir = visual.prepare_datadir(args.pcsx2_dir, "-".join(name) or "hostfs", overrides)
+    cards = ("fresh" if args.fresh_card else True) if args.lane else None
+    try:
+        datadir = visual.prepare_datadir(args.pcsx2_dir, "-".join(name) or "hostfs", overrides, cards)
+    except (OSError, RuntimeError) as e:
+        return finish("ERROR", f"data directory: {e}")
     helpers = None
-    if args.net:
+    if args.net and not args.lane and not args.no_net_helpers:
         try:
             helpers = visual.NetHelpers()
         except OSError as e:
