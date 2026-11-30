@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Write a bootable PlayStation 2 CD image: an ISO 9660 level 1 filesystem
 with SYSTEM.CNF (BOOT2 pointing at the ELF) and the ELF, plus any extra
-files, all in the root directory with 8.3 uppercase names. The ELF is laid
+files, all in the root directory (any number of sectors) with 8.3 uppercase names. The ELF is laid
 out first on the disc. Pure Python, no dependencies.
 
     mkiso.py [-v VOLUME] [-n NAME.ELF] [-x FILE ...] OUT.iso PROGRAM.elf
@@ -80,31 +80,49 @@ def build(out, elf, extras, volume, elf_name):
     # (identifier, data) in disc order: the ELF first, then SYSTEM.CNF, then
     # the extras. The directory lists them sorted by identifier, as ISO 9660
     # requires; the data order is free.
-    files = [(elf_name, open(elf, "rb").read()), (b"SYSTEM.CNF", cnf)]
+    # Data is bytes (SYSTEM.CNF) or a host path, copied in blocks.
+    files = [(elf_name, elf), (b"SYSTEM.CNF", cnf)]
     for path in extras:
-        files.append((iso_name(path).encode(), open(path, "rb").read()))
+        files.append((iso_name(path).encode(), path))
     names = [f[0] for f in files]
     if len(set(names)) != len(names):
         sys.exit("duplicate 8.3 names: " + ", ".join(n.decode() for n in names))
 
+    sizes = [len(d) if isinstance(d, bytes) else os.path.getsize(d) for _, d in files]
+    for (name, _), size in zip(files, sizes):
+        if size >= 1 << 32:
+            sys.exit(f"{name.decode()}: 4 GiB or more")
+
     # Layout: 0-15 system area, 16 PVD, 17 terminator, 18 path table (L),
-    # 19 path table (M), 20 root directory, 21.. file data.
+    # 19 path table (M), 20.. root directory, then file data. A directory
+    # record does not cross a sector: the root's size comes from a first
+    # pass with placeholder extents.
     pvd_sector, term_sector, ptl_sector, ptm_sector, root_sector = 16, 17, 18, 19, 20
-    extent = root_sector + 1
+
+    def root_dir(placed, root_size):
+        out = bytearray()
+        recs = [dir_record(b"\x00", root_sector, root_size, when, True), dir_record(b"\x01", root_sector, root_size, when, True)]
+        recs += [dir_record(name, ext, size, when) for name, ext, size in sorted(placed)]
+        for rec in recs:
+            if len(out) % SECTOR + len(rec) > SECTOR:
+                out += b"\x00" * (SECTOR - len(out) % SECTOR)
+            out += rec
+        return pad(bytes(out), sectors(len(out)) * SECTOR, b"\x00")
+
+    root_size = len(root_dir([(name, 0, size) for (name, _), size in zip(files, sizes)], 0))
+    extent = root_sector + root_size // SECTOR
     placed = []
-    for name, data in files:
-        placed.append((name, extent, len(data)))
-        extent += max(sectors(len(data)), 1)
+    for (name, _), size in zip(files, sizes):
+        placed.append((name, extent, size))
+        extent += max(sectors(size), 1)
     total = extent
+    root = root_dir(placed, root_size)
+    assert len(root) == root_size
+    if root_size > SECTOR:
+        # Seen in PCSX2 (BIOS reader after the IOP reset): files do not open.
+        print(f"warning: root directory of {root_size // SECTOR} sectors; the console's reader may fail to open files", file=sys.stderr)
 
-    root = dir_record(b"\x00", root_sector, SECTOR, when, True) + dir_record(b"\x01", root_sector, SECTOR, when, True)
-    for name, ext, size in sorted(placed):
-        root += dir_record(name, ext, size, when)
-    if len(root) > SECTOR:
-        sys.exit("too many files for a one-sector root directory")
-    root = pad(root, SECTOR, b"\x00")
-
-    root_rec = dir_record(b"\x00", root_sector, SECTOR, when, True)
+    root_rec = dir_record(b"\x00", root_sector, root_size, when, True)
     date = pad(b"", 16, b"0") + b"\x00"
     pvd = bytearray()
     pvd += b"\x01CD001\x01\x00"
@@ -137,9 +155,15 @@ def build(out, elf, extras, volume, elf_name):
         f.write(pad(path_table(root_sector, False), SECTOR, b"\x00"))
         f.write(pad(path_table(root_sector, True), SECTOR, b"\x00"))
         f.write(root)
-        for (name, data), (_, ext, _) in zip(files, placed):
+        for (name, data), (_, ext, size) in zip(files, placed):
             assert f.tell() == ext * SECTOR
-            f.write(pad(data, max(sectors(len(data)), 1) * SECTOR, b"\x00"))
+            if isinstance(data, bytes):
+                f.write(data)
+            else:
+                with open(data, "rb") as src:
+                    while block := src.read(1 << 22):
+                        f.write(block)
+            f.write(b"\x00" * ((ext + max(sectors(size), 1)) * SECTOR - f.tell()))
         assert f.tell() == total * SECTOR
     return total
 
@@ -159,8 +183,11 @@ def listing(path):
         f.seek(root_extent * SECTOR)
         root = f.read(root_size)
     entries, pos = [], 0
-    while pos < len(root) and root[pos]:
+    while pos < len(root):
         length = root[pos]
+        if not length:  # rest of the sector is unused
+            pos = (pos // SECTOR + 1) * SECTOR
+            continue
         extent, = struct.unpack_from("<I", root, pos + 2)
         size, = struct.unpack_from("<I", root, pos + 10)
         flags = root[pos + 25]
