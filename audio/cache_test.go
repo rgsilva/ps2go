@@ -161,3 +161,58 @@ func TestPrefetch(t *testing.T) {
 		t.Fatal("prefetched sound does not play")
 	}
 }
+
+// A NewCacheN cache allocates nothing after it is made: registration up to
+// its size, prefetch, uploads, evictions and plays (review C3).
+func TestFixedCacheNoAlloc(t *testing.T) {
+	setup(t, 0)
+	var sounds []snd.Sound
+	for i := 0; i < 40; i++ {
+		sounds = append(sounds, snd.Sound{Name: "s" + string(rune('A'+i)) + ".wav", Rate: 22050, PCM: make([]int16, 28*(20+i))})
+	}
+	path := t.TempDir() + "/t.snd"
+	if err := os.WriteFile(path, snd.BuildBank(sounds), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b, err := OpenBank("host:" + path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := NewCacheN(4*len(blobOf(28*40)), 32)
+	i := 0
+	n := testing.AllocsPerRun(1, func() {
+		for ; i < 32; i++ {
+			if c.RegisterIndex(b, i) != SoundID(i) {
+				t.Fatalf("register %d", i)
+			}
+		}
+	})
+	if n != 0 {
+		t.Fatalf("registration allocated %v", n)
+	}
+	if c.RegisterIndex(b, 32) != NoSound || c.Register(b, b.Name(33)) != NoSound {
+		t.Fatal("registered past the size")
+	}
+	if string(c.NameBytes(3)) != b.Name(3) || c.Name(3) != b.Name(3) {
+		t.Fatal("name")
+	}
+	k := 0
+	n = testing.AllocsPerRun(50, func() {
+		id := SoundID(k % 32)
+		k++
+		if !c.Resident(id) && c.Prefetch(id) {
+			for c.PrefetchBusy() {
+				c.PollPrefetch()
+			}
+		}
+		fake.now += 10000000
+		c.Play(SoundID((k*7)%32), 1, 0)
+		c.NameBytes(id)
+	})
+	if n != 0 {
+		t.Fatalf("frame work allocated %v", n)
+	}
+	if c.evict == 0 {
+		t.Fatal("no eviction exercised")
+	}
+}

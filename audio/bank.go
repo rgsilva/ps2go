@@ -66,9 +66,12 @@ func OpenBank(path string) (*Bank, error) {
 func (b *Bank) Close() error { return b.f.Close() }
 
 // Len is the number of sounds; Name the key of one.
-func (b *Bank) Len() int             { return b.ix.Len() }
-func (b *Bank) Name(i int) string    { return b.ix.Name(i) }
-func (b *Bank) Find(name string) int { return b.ix.Find(snd.Key(name)) }
+func (b *Bank) Len() int          { return b.ix.Len() }
+func (b *Bank) Name(i int) string { return b.ix.Name(i) }
+
+// NameBytes is sound i's key without a copy (valid while b is open).
+func (b *Bank) NameBytes(i int) []byte { return b.ix.NameBytes(i) }
+func (b *Bank) Find(name string) int   { return b.ix.Find(snd.Key(name)) }
 
 // read returns the blob of sound i in the bank's scratch buffer (valid until
 // the next read).

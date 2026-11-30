@@ -65,18 +65,35 @@ type Cache struct {
 	gen                     int
 	pf                      prefetchState
 	old                     []int32 // compaction scratch
+	fixed                   bool    // NewCacheN: the tables never grow
 }
+
+// full reports a fixed cache whose table of sounds is full.
+func (c *Cache) full() bool { return c.fixed && len(c.ents) == cap(c.ents) }
 
 var theCache *Cache
 
 // NewCache makes a cache of at most budget bytes of SPU RAM (0 = all
-// SPUCapacity).
+// SPUCapacity). Its tables grow as sounds are registered.
 func NewCache(budget int) *Cache {
 	if budget <= 0 || budget > SPUCapacity {
 		budget = SPUCapacity
 	}
 	c := &Cache{budget: budget, nextAud: 1, gen: -1, stack: make([]int32, 0, 512), old: make([]int32, 0, 512)}
 	theCache = c
+	return c
+}
+
+// NewCacheN is NewCache with room for at most max sounds made now: the
+// cache allocates nothing afterwards (Register and AddBlob past max return
+// NoSound; the Prefetch buffer is made here).
+func NewCacheN(budget, max int) *Cache {
+	c := NewCache(budget)
+	c.fixed = true
+	c.ents = make([]entry, 0, max)
+	c.stack = make([]int32, 0, max)
+	c.old = make([]int32, 0, max)
+	c.pf.buf = alignedBuf(PrefetchMax)
 	return c
 }
 
@@ -119,6 +136,9 @@ func (c *Cache) Register(b *Bank, name string) SoundID {
 			return SoundID(j)
 		}
 	}
+	if c.full() {
+		return NoSound
+	}
 	e := b.ix.Entry(i)
 	c.ents = append(c.ents, entry{name: b.Name(i), bank: b, idx: i, size: int(e.Size) - snd.BlobHeader,
 		durUS: int64(e.Frames)*1000000/int64(e.Rate) + 8000, loop: e.Loop, audID: c.nextAud})
@@ -128,6 +148,9 @@ func (c *Cache) Register(b *Bank, name string) SoundID {
 
 // AddBlob registers a sound given as an upload blob (snd.Blob).
 func (c *Cache) AddBlob(name string, blob []byte, rate, frames int) SoundID {
+	if c.full() {
+		return NoSound
+	}
 	raw := alignedBuf(len(blob))
 	copy(raw, blob)
 	c.ents = append(c.ents, entry{name: name, raw: raw, size: len(blob) - snd.BlobHeader,
@@ -136,8 +159,35 @@ func (c *Cache) AddBlob(name string, blob []byte, rate, frames int) SoundID {
 	return SoundID(len(c.ents) - 1)
 }
 
+// RegisterIndex adds sound i of bank (no upload, no copy of its name).
+// It returns NoSound when i is out of range or the cache is full.
+func (c *Cache) RegisterIndex(b *Bank, i int) SoundID {
+	if i < 0 || i >= b.Len() || c.full() {
+		return NoSound
+	}
+	e := b.ix.Entry(i)
+	c.ents = append(c.ents, entry{bank: b, idx: i, size: int(e.Size) - snd.BlobHeader,
+		durUS: int64(e.Frames)*1000000/int64(e.Rate) + 8000, loop: e.Loop, audID: c.nextAud})
+	c.nextAud++
+	return SoundID(len(c.ents) - 1)
+}
+
 // Name returns the name of a registered sound.
-func (c *Cache) Name(id SoundID) string { return c.ents[id].name }
+func (c *Cache) Name(id SoundID) string {
+	if e := &c.ents[id]; e.name == "" && e.bank != nil {
+		return e.bank.Name(e.idx)
+	}
+	return c.ents[id].name
+}
+
+// NameBytes returns the name of a registered sound without a copy (valid
+// while its bank is open).
+func (c *Cache) NameBytes(id SoundID) []byte {
+	if e := &c.ents[id]; e.bank != nil {
+		return e.bank.NameBytes(e.idx)
+	}
+	return []byte(c.ents[id].name)
+}
 
 // Resident reports whether the sound is in SPU RAM.
 func (c *Cache) Resident(id SoundID) bool { return c.ents[id].res }
@@ -291,6 +341,9 @@ func (c *Cache) Prefetch(id SoundID) bool {
 		return false
 	}
 	if c.pf.buf == nil {
+		if c.fixed {
+			return false
+		}
 		c.pf.buf = alignedBuf(PrefetchMax)
 	}
 	if e.bank.f.StartRead(c.pf.buf[:n], int64(ent.Off)) != nil {

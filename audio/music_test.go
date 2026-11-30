@@ -15,6 +15,7 @@ func pump(t *testing.T, frames int) []int16 {
 	t.Helper()
 	var out []int16
 	mask := uint32(1)<<uint(ringLog2) - 1
+	idle := 0
 	for len(out) < frames*2 {
 		fake.now += 16000
 		before := fake.wr
@@ -24,7 +25,9 @@ func pump(t *testing.T, frames int) []int16 {
 			out = append(out, fake.ring[k], fake.ring[k+1])
 		}
 		fake.rd = fake.wr
-		if fake.wr == before && fake.now > 100000000 {
+		if fake.wr != before {
+			idle = 0
+		} else if idle++; idle > 6000 {
 			t.Fatal("music produced nothing")
 		}
 	}

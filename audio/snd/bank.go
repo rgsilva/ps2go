@@ -194,6 +194,9 @@ func (ix *Index) name(i int) []byte {
 	return ix.head[o : o+int(binary.LittleEndian.Uint16(e[4:]))]
 }
 
+// NameBytes returns the key of sound i without a copy.
+func (ix *Index) NameBytes(i int) []byte { return ix.name(i) }
+
 // Name returns the key of sound i.
 func (ix *Index) Name(i int) string { return string(ix.name(i)) }
 
