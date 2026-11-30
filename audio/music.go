@@ -19,6 +19,7 @@ const (
 type stream struct {
 	f       *fio.File
 	path    string
+	base    int64 // where the stream starts inside the file
 	info    snd.MusicInfo
 	buf     [2][]byte
 	have    [2]int // valid bytes in buf[i]
@@ -146,16 +147,16 @@ func (s *stream) rewind() {
 	s.dec = [2]snd.Decoder{}
 	s.grp = 0
 	s.grpDone = 0
-	s.fileOff = int64(s.info.DataOff)
+	s.fileOff = s.base + int64(s.info.DataOff)
 }
 
-func (s *stream) openFile(path string) error {
+func (s *stream) openFile(path string, base int64) error {
 	f, err := fio.Open(path)
 	if err != nil {
 		return err
 	}
 	var h [snd.MusicHeader]byte
-	if _, err := f.ReadAt(h[:], 0); err != nil && err != io.EOF {
+	if _, err := f.ReadAt(h[:], base); err != nil && err != io.EOF {
 		f.Close()
 		return err
 	}
@@ -168,7 +169,7 @@ func (s *stream) openFile(path string) error {
 		f.Close()
 		return ErrRate
 	}
-	s.f, s.path, s.info, s.open = f, path, info, true
+	s.f, s.path, s.base, s.info, s.open = f, path, base, info, true
 	s.rewind()
 	// First chunk synchronously so the stream starts at once.
 	if err := s.fillSync(0); err != nil {
@@ -184,9 +185,9 @@ func (s *stream) openFile(path string) error {
 // groups.
 func (s *stream) nextChunk() (off int64, n int) {
 	gb := s.info.GroupBytes()
-	end := int64(s.info.DataOff) + int64(s.info.Groups*gb)
+	end := s.base + int64(s.info.DataOff) + int64(s.info.Groups*gb)
 	if s.fileOff >= end {
-		s.fileOff = int64(s.info.DataOff) + int64(s.info.LoopStart/snd.BlockSamples*gb)
+		s.fileOff = s.base + int64(s.info.DataOff) + int64(s.info.LoopStart/snd.BlockSamples*gb)
 	}
 	n = chunkBytes
 	if rest := end - s.fileOff; int64(n) > rest {
@@ -304,11 +305,15 @@ func (s *stream) decode(l, r *[snd.BlockSamples]int16) {
 // PlayMusic stops what plays and starts the music file at path (looping),
 // fading in over fadeMS (0 = at once). The file must be at the output
 // rate. Errors leave the old music playing.
-func PlayMusic(path string, fadeMS int) error {
+func PlayMusic(path string, fadeMS int) error { return PlayMusicAt(path, 0, fadeMS) }
+
+// PlayMusicAt is PlayMusic for a music stream that starts at byte base of
+// the file (a member of an archive); its header offsets are relative to base.
+func PlayMusicAt(path string, base int64, fadeMS int) error {
 	if !ensure() {
 		return ErrNotInit
 	}
-	if err := nxt.openFile(path); err != nil {
+	if err := nxt.openFile(path, base); err != nil {
 		return err
 	}
 	cur.close()
@@ -335,12 +340,15 @@ func startMusicRing() {
 
 // CrossfadeMusic fades the playing music out and the file at path in over
 // ms. Without music playing it is PlayMusic.
-func CrossfadeMusic(path string, ms int) error {
+func CrossfadeMusic(path string, ms int) error { return CrossfadeMusicAt(path, 0, ms) }
+
+// CrossfadeMusicAt is CrossfadeMusic for a stream at byte base of the file.
+func CrossfadeMusicAt(path string, base int64, ms int) error {
 	if !ensure() {
 		return ErrNotInit
 	}
 	if !musicOn || !cur.open || ms <= 0 {
-		return PlayMusic(path, ms)
+		return PlayMusicAt(path, base, ms)
 	}
 	if cross {
 		// A crossfade in progress: the incoming one takes over at once.
@@ -348,7 +356,7 @@ func CrossfadeMusic(path string, ms int) error {
 		cur, nxt = nxt, cur
 		cross = false
 	}
-	if err := nxt.openFile(path); err != nil {
+	if err := nxt.openFile(path, base); err != nil {
 		return err
 	}
 	nxt.gain = 0

@@ -268,3 +268,39 @@ func TestMusicResumesAfterBusyService(t *testing.T) {
 	}
 	StopMusic(0)
 }
+
+// A stream inside a larger file (an archive member) plays like the loose
+// file: same samples, the loop stays inside the member.
+func TestMusicAtOffset(t *testing.T) {
+	dir := t.TempDir()
+	writeTone(t, dir, "a.mus", 441, 2, 28*100)
+	a, _ := os.ReadFile(filepath.Join(dir, "a.mus"))
+	const base = 6 * 2048
+	junk := func(n int) []byte {
+		b := make([]byte, n)
+		for i := range b {
+			b[i] = 0x77
+		}
+		return b
+	}
+	arc := append(append(junk(base), a...), junk(5000)...)
+	os.WriteFile(filepath.Join(dir, "arc.dat"), arc, 0o644)
+	inited, bootGen = false, -1
+	if err := Init(Config{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := PlayMusicAt("host:"+filepath.Join(dir, "arc.dat"), base, 0); err != nil {
+		t.Fatal(err)
+	}
+	got := pump(t, 30000)
+	want := decodeLoop(filepath.Join(dir, "a.mus"), 30000)
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("sample %d: got %d want %d", i, got[i], want[i])
+		}
+	}
+	if err := CrossfadeMusicAt("host:"+filepath.Join(dir, "arc.dat"), base, 100); err != nil {
+		t.Fatal(err)
+	}
+	pump(t, 22050)
+}
