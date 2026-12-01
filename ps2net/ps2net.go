@@ -164,14 +164,22 @@ func (d *Driver) Send(sockfd int, buf []byte, flags int, deadline time.Time) (in
 	if len(buf) == 0 {
 		return 0, nil
 	}
-	if err := wait(sockfd, 1, deadline); err != nil {
-		return -1, err
+	for {
+		if err := wait(sockfd, 1, deadline); err != nil {
+			return -1, err
+		}
+		n := C.ps2go_send(C.int(sockfd), unsafe.Pointer(&buf[0]), C.int(len(buf)), C.int(flags))
+		if n < 0 {
+			return -1, cerr("send", n)
+		}
+		if n > 0 {
+			return int(n), nil
+		}
+		if !deadline.IsZero() && !time.Now().Before(deadline) {
+			return -1, netdev.ErrTimeout
+		}
+		time.Sleep(pollInterval)
 	}
-	n := C.ps2go_send(C.int(sockfd), unsafe.Pointer(&buf[0]), C.int(len(buf)), C.int(flags))
-	if n < 0 {
-		return -1, cerr("send", n)
-	}
-	return int(n), nil
 }
 
 func (d *Driver) Recv(sockfd int, buf []byte, flags int, deadline time.Time) (int, error) {

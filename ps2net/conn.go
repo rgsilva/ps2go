@@ -17,11 +17,16 @@ import (
 //     first check) costs one select and returns the shared timeout error:
 //     no sleep, no allocation;
 //   - Write sends everything or returns an error (no short writes);
-//   - TryWrite never waits (a frame loop keeps the unsent bytes).
+//   - TryWrite never waits (a frame loop keeps the unsent bytes);
+//   - with UseReadBuffer, Pump moves what the IOP holds into an EE-side
+//     buffer that Read serves first.
 type Conn struct {
 	fd     int
 	rd, wr time.Time
 	closed bool
+	rb     []byte // EE-side receive ring, nil without one
+	rh, rn int    // ring head and byte count
+	rerr   error  // error met by Pump, returned when the ring is empty
 }
 
 type addrString string
@@ -94,6 +99,9 @@ func (c *Conn) Read(b []byte) (int, error) {
 	if len(b) == 0 {
 		return 0, nil
 	}
+	if c.rb != nil {
+		return c.readRing(b)
+	}
 	if err := waitFor(c.fd, 0, c.rd); err != nil {
 		return 0, err
 	}
@@ -103,6 +111,92 @@ func (c *Conn) Read(b []byte) (int, error) {
 	}
 	if n == 0 {
 		return 0, ioEOF
+	}
+	return n, nil
+}
+
+// rpcChunk is the most one recv RPC returns (ps2net.c RPC_CHUNK).
+const rpcChunk = 960
+
+// UseReadBuffer gives the connection an EE-side receive buffer (nil: none).
+// The caller keeps b and gives it to one open connection at a time.
+func (c *Conn) UseReadBuffer(b []byte) {
+	c.rb, c.rh, c.rn = b, 0, 0
+}
+
+// Buffered returns the bytes waiting in the read buffer.
+func (c *Conn) Buffered() int { return c.rn }
+
+// Pump moves the data the IOP's stack holds for the socket into the read
+// buffer: a select and a recv of up to 960 bytes per step, until the
+// socket is empty, the buffer is full or max bytes moved (max <= 0: no
+// limit). It returns the bytes moved; an error is kept for Read.
+func (c *Conn) Pump(max int) int {
+	if c.closed || c.rb == nil || c.rerr != nil {
+		return 0
+	}
+	moved := 0
+	for c.rn < len(c.rb) && (max <= 0 || moved < max) {
+		ret := cready(c.fd, 0)
+		if ret < 0 {
+			c.rerr = cerr("select", ret)
+			break
+		}
+		if ret == 0 {
+			break
+		}
+		t := c.rh + c.rn
+		if t >= len(c.rb) {
+			t -= len(c.rb)
+		}
+		room := min(len(c.rb)-c.rn, len(c.rb)-t, rpcChunk)
+		n := crecv(c.fd, unsafe.Pointer(&c.rb[t]), room)
+		if n < 0 {
+			c.rerr = cerr("recv", cint(n))
+			break
+		}
+		if n == 0 {
+			c.rerr = ioEOF
+			break
+		}
+		c.rn += n
+		moved += n
+		if n < room {
+			break
+		}
+	}
+	return moved
+}
+
+// readRing is Read with a read buffer.
+func (c *Conn) readRing(b []byte) (int, error) {
+	if c.rn == 0 && c.rerr == nil {
+		c.Pump(0)
+		if c.rn == 0 && c.rerr == nil {
+			if err := waitFor(c.fd, 0, c.rd); err != nil {
+				return 0, err
+			}
+			c.Pump(0)
+		}
+	}
+	if c.rn == 0 {
+		if c.rerr != nil {
+			return 0, c.rerr
+		}
+		return 0, netdev.ErrTimeout
+	}
+	n := 0
+	for n < len(b) && c.rn > 0 {
+		k := copy(b[n:], c.rb[c.rh:min(len(c.rb), c.rh+c.rn)])
+		n += k
+		c.rn -= k
+		c.rh += k
+		if c.rh == len(c.rb) {
+			c.rh = 0
+		}
+	}
+	if c.rn == 0 {
+		c.rh = 0
 	}
 	return n, nil
 }
@@ -120,6 +214,12 @@ func (c *Conn) Write(b []byte) (int, error) {
 		n := csend(c.fd, unsafe.Pointer(&b[done]), len(b)-done)
 		if n < 0 {
 			return done, cerr("send", cint(n))
+		}
+		if n == 0 {
+			if !c.wr.IsZero() && !time.Now().Before(c.wr) {
+				return done, netdev.ErrTimeout
+			}
+			time.Sleep(pollInterval)
 		}
 		done += n
 	}

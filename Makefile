@@ -6,7 +6,7 @@ include ps2.mk
 BUILD = build
 SOURCES := $(shell find . \( -name '*.go' -o -name '*.c' -o -name '*.fnt' \) -not -path './$(BUILD)/*')
 
-.PHONY: all check check-padtest check-nettest check-mctest check-audio irx run-smoke audiotest-data \
+.PHONY: all check check-padtest check-nettest check-netburst check-mctest check-audio irx run-smoke audiotest-data \
 	video480p iso-video480p check-video480p
 .DELETE_ON_ERROR:
 
@@ -69,6 +69,16 @@ $(BUILD)/fiotest.iso: $(BUILD)/fiotest.elf $(BUILD)/fiotest.dat
 
 $(BUILD)/nettest.elf: $(SOURCES) $(PS2GO_IRX) Makefile ps2.mk
 	$(call ps2go_build,$@,./examples/nettest)
+
+$(BUILD)/netburst.elf: $(SOURCES) $(PS2GO_IRX) Makefile ps2.mk
+	$(call ps2go_build,$@,./examples/netburst)
+
+# ps2net under bursts from examples/netburst/host (port 17790) while the PS2
+# reads late or slowly; needs the emulated ethernet, not part of `check`.
+check-netburst: $(BUILD)/netburst.elf
+	@cd examples/netburst/host && go build -o $(abspath $(BUILD))/netburst-host .
+	@$(BUILD)/netburst-host & h=$$!; trap "kill $$h" EXIT; \
+	  $(PS2TEST) --net --no-net-helpers --until 'NETBURST PASS' --timeout 150 $<
 
 # ps2net.Conn against the harness's echo server (emulated ethernet); not part
 # of `check`, which runs without the network.

@@ -3,7 +3,8 @@
 // used: its close() does not release the IOP socket, and it loses errno.
 // Failures return -errno as lwip reports it (SO_ERROR), -EIO when it does
 // not say. The sockets stay blocking; the Go side only calls recv/send/
-// accept after ps2go_ready says they will not block.
+// accept after ps2go_ready says they will not block; recv and send also
+// pass lwip's MSG_DONTWAIT, so neither RPC waits.
 #define _EE
 #include <errno.h>
 #include <string.h>
@@ -30,6 +31,9 @@ extern int ps2ipc_setsockopt(int s, int level, int optname, const void *optval, 
 // Per send/recv RPC the IOP stages the data in a 1024+32 byte buffer, at
 // offset 64 when the EE address is aligned: 960 bytes fit, 1024 overrun it.
 #define RPC_CHUNK 960
+
+// MSG_DONTWAIT as lwip on the IOP numbers it (the EE headers say 0x80).
+#define LWIP_DONTWAIT 0x08
 
 // The socket's pending error (SO_ERROR), 0 when lwip has none recorded:
 // a non-blocking call that would block leaves none.
@@ -96,14 +100,19 @@ int ps2go_accept(int s, unsigned int *ip, unsigned short *port) {
 	return c;
 }
 
-// Sends as much as the socket takes right now, in RPC-sized pieces.
+// Sends as much as the socket takes right now, in RPC-sized pieces; 0 when
+// it takes nothing.
 int ps2go_send(int s, const void *buf, int len, int flags) {
 	int done = 0;
 	while (done < len) {
 		int n = len - done > RPC_CHUNK ? RPC_CHUNK : len - done;
-		int r = ps2ipc_send(s, (const char *)buf + done, n, flags);
+		int r = ps2ipc_send(s, (const char *)buf + done, n, flags | LWIP_DONTWAIT);
 		if (r < 0) {
-			return done > 0 ? done : fail(s);
+			if (done > 0) {
+				return done;
+			}
+			int err = pending(s);
+			return err > 0 ? -err : 0;
 		}
 		done += r;
 		if (r < n) {
@@ -150,7 +159,7 @@ int ps2go_recv(int s, void *buf, int len, int flags) {
 	int n = len > RPC_CHUNK ? RPC_CHUNK : len;
 	recv_pkt.s.socket = s;
 	recv_pkt.s.length = n;
-	recv_pkt.s.flags = flags;
+	recv_pkt.s.flags = flags | LWIP_DONTWAIT;
 	recv_pkt.s.ee_addr = recv_buf;
 	recv_pkt.s.intr_data = &recv_rests;
 	SyncDCache(recv_buf, recv_buf + sizeof(recv_buf));
