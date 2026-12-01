@@ -105,6 +105,7 @@ const (
 	regTEX0    = 0x06
 	regCLAMP   = 0x08
 	regTEX1    = 0x14
+	regMIPTBP1 = 0x34
 	regALPHA1  = 0x42
 	regZBUF1   = 0x4E
 	primTri    = 3
@@ -286,7 +287,7 @@ func (m *Mesh) Update() {
 	m.triCorners = 0
 	for i := range m.Batches {
 		b := &m.Batches[i]
-		w += 2 + 8 // state
+		w += 2 + 10 // state
 		switch b.Kind {
 		case Quads:
 			n := len(b.Corners) / 4
@@ -454,13 +455,31 @@ func reglistTag(loops, regs int) uint64 {
 	return uint64(loops) | eop | flgReglist<<58 | uint64(regs)<<60
 }
 
+// texKey is what the texture registers depend on: TEX0, and the mip
+// levels' addresses and K when it has levels.
+func texKey(tex *gskit.GSTexture) uint64 {
+	k := tex.TEX0()
+	if tex.Mips() > 0 {
+		k ^= tex.MIPTBP1()*0x9E3779B97F4A7C15 ^ tex.TEX1()
+	}
+	return k
+}
+
+// texRegN is the number of A+D registers texRegs writes for tex.
+func texRegN(tex *gskit.GSTexture) int {
+	if tex.Mips() > 0 {
+		return 4
+	}
+	return 3
+}
+
 // state writes the batch's texture registers (when they change) and the
 // PRIM of a triangle list.
 func (r *Renderer) state(p uintptr, b *Batch) uintptr {
-	tex0 := b.Tex.TEX0()
+	tex0 := texKey(b.Tex)
 	n := 0
 	if tex0 != r.tex0 {
-		n = 3
+		n = texRegN(b.Tex)
 	}
 	if b.Kind == Triangles {
 		n++
@@ -482,15 +501,21 @@ func (r *Renderer) state(p uintptr, b *Batch) uintptr {
 	return p
 }
 
-// texRegs writes TEX0, TEX1 and CLAMP (repeat) as A+D data.
-func (r *Renderer) texRegs(p uintptr, tex *gskit.GSTexture, tex0 uint64) uintptr {
-	put(p, tex0)
+// texRegs writes TEX0, TEX1, CLAMP (repeat) and, with mip levels,
+// MIPTBP1 as A+D data; key is texKey(tex).
+func (r *Renderer) texRegs(p uintptr, tex *gskit.GSTexture, key uint64) uintptr {
+	put(p, tex.TEX0())
 	put(p+8, regTEX0)
 	put(p+16, tex.TEX1())
 	put(p+24, regTEX1)
 	put(p+32, 0)
 	put(p+40, regCLAMP)
-	r.tex0 = tex0
+	r.tex0 = key
+	if tex.Mips() > 0 {
+		put(p+48, tex.MIPTBP1())
+		put(p+56, regMIPTBP1)
+		return p + 64
+	}
 	return p + 48
 }
 
@@ -509,17 +534,17 @@ type ScreenVertex struct {
 // meshes, alpha blended when blend. It reports false when the buffer is
 // full.
 func (r *Renderer) Quad(tex *gskit.GSTexture, v *[4]ScreenVertex, blend bool) bool {
-	const words = 2 + 6 + 2 + quadRegs + 1
+	const words = 2 + 8 + 2 + quadRegs + 1
 	if r.n+words > r.words {
 		r.Stats.Overflow++
 		return false
 	}
 	p := r.base + uintptr(r.n*8)
 	start := p
-	if tex0 := tex.TEX0(); tex0 != r.tex0 {
-		put(p, adTag(3))
+	if key := texKey(tex); key != r.tex0 {
+		put(p, adTag(texRegN(tex)))
 		put(p+8, 0x0E)
-		p = r.texRegs(p+16, tex, tex0)
+		p = r.texRegs(p+16, tex, key)
 	}
 	put(p, reglistTag(1, quadRegs))
 	put(p+8, quadRegList)

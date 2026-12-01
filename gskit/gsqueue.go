@@ -55,11 +55,20 @@ func (t *GSTexture) TEX0() uint64 {
 		uint64(n.ClutStorageMode&1)<<55 | 1<<61
 }
 
-// TEX1 is the texture's TEX1 register value: base level only, its filter
-// for magnification and minification.
+// TEX1 is the texture's TEX1 register value: its filter for
+// magnification and minification; base level only (LCM 1, K 0) or, with
+// mip levels (SetMip), the level from Q and K, blended between levels
+// (trilinear) with a linear filter.
 func (t *GSTexture) TEX1() uint64 {
 	f := uint64(t.native.Filter & 1)
-	return 1 | f<<5 | f<<6
+	if t.mipN == 0 {
+		return 1 | f<<5 | f<<6
+	}
+	mmin := uint64(2) // NEAREST_MIPMAP_NEAREST
+	if f != 0 {
+		mmin = 5 // LINEAR_MIPMAP_LINEAR
+	}
+	return uint64(t.mipN)<<2 | f<<5 | mmin<<6 | t.mipK<<32
 }
 
 func log2ceil(v int) int {

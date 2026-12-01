@@ -18,7 +18,44 @@ type GSTexture struct {
 	clut     []byte // keeps the palette alive while the native struct points at it
 	base     *GSTexture
 	variants []*GSTexture
+	mipN     uint8  // mip levels after the base (0..3)
+	mipK     uint64 // TEX1 K field (signed 1.7.4 fixed point)
+	miptbp1  uint64 // MIPTBP1 register value
 }
+
+// SetMip gives the texture n mip levels (0 turns them off; at most 3)
+// after the base: level i at VRAM address addr[i-1] (256-byte aligned),
+// each half the size of the one before. k is the level of detail at
+// Q = 1 (log2 of texels per pixel at view depth 1); the GS adds log2(1/Q)
+// per pixel and blends the two nearest levels.
+func (t *GSTexture) SetMip(n int, addr [3]uint32, k float32) {
+	n = max(0, min(n, 3))
+	t.mipN = uint8(n)
+	t.miptbp1 = 0
+	if n == 0 {
+		return
+	}
+	align := 64
+	if t.PSM() == GS_PSM_T8 || t.PSM() == GS_PSM_T4 {
+		align = 128
+	}
+	for i := 0; i < n; i++ {
+		w := max(t.Width()>>uint(i+1), 1)
+		tbw := uint64((w + align - 1) / align * align / 64)
+		t.miptbp1 |= (uint64(addr[i]/256)&0x3FFF | tbw<<14) << (20 * uint(i))
+	}
+	kf := int(k*16 + 0.5)
+	if k < 0 {
+		kf = int(k*16 - 0.5)
+	}
+	t.mipK = uint64(max(-2048, min(kf, 2047))) & 0xFFF
+}
+
+// Mips is the number of mip levels set by SetMip.
+func (t *GSTexture) Mips() int { return int(t.mipN) }
+
+// MIPTBP1 is the MIPTBP1 register value of the texture's levels 1-3.
+func (t *GSTexture) MIPTBP1() uint64 { return t.miptbp1 }
 
 // NewTexture allocates a texture of the given size, pixel format (GS_PSM_*)
 // and filter (GS_FILTER_*), without a CLUT. Upload it before drawing.
