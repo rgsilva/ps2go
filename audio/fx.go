@@ -2,6 +2,7 @@ package audio
 
 import (
 	"math"
+	"unsafe"
 
 	"github.com/rgsilva/ps2go/audio/snd"
 )
@@ -432,6 +433,85 @@ func (c *Cache) compactNow(now int64) bool {
 
 // Preload uploads a sound now (the caller waits for the read).
 func (c *Cache) Preload(id SoundID) error { return c.ensure(id) }
+
+// preloadGap is the most unwanted bytes PreloadMany reads between two
+// wanted sounds to save a disc read.
+const preloadGap = 64 << 10
+
+// PreloadMany makes the sounds resident, as Preload does for each, with as
+// few disc reads as it can: the sounds not yet resident are sorted by their
+// place in the bank (ids is reordered) and each run that fits in buf, with
+// gaps of at most 64 KB, is read at once into buf and uploaded from there.
+// buf is only used during the call (any memory that is free; at least the
+// largest sound). A sound that does not fit buf is read alone. The order of
+// uploads (and so of evictions when the sounds do not all fit) is the
+// bank's order. It returns the number of disc reads and the first error.
+// Without a bank it is Preload for each sound.
+func (c *Cache) PreloadMany(ids []SoundID, buf []byte) (reads int, err error) {
+	n := 0
+	for _, id := range ids {
+		if id >= 0 && int(id) < c.Sounds() && !c.Resident(id) {
+			ids[n] = id
+			n++
+		}
+	}
+	ids = ids[:n]
+	if c.bank == nil {
+		for _, id := range ids {
+			if e := c.Preload(id); e != nil && err == nil {
+				err = e
+			}
+		}
+		return len(ids), err
+	}
+	b := c.bank
+	for i := 1; i < len(ids); i++ { // insertion sort by offset
+		for j := i; j > 0 && b.ix.Entry(int(ids[j])).Off < b.ix.Entry(int(ids[j-1])).Off; j-- {
+			ids[j], ids[j-1] = ids[j-1], ids[j]
+		}
+	}
+	if len(buf) > 0 {
+		buf = buf[(64-int(uintptr(unsafe.Pointer(&buf[0]))%64))%64:]
+	}
+	for i := 0; i < len(ids); {
+		e := b.ix.Entry(int(ids[i]))
+		lo, hi := int(e.Off), int(e.Off+e.Size)
+		j := i + 1
+		for ; j < len(ids); j++ {
+			f := b.ix.Entry(int(ids[j]))
+			end := int(f.Off + f.Size)
+			if int(f.Off) > hi+preloadGap || end-lo > len(buf) {
+				break
+			}
+			hi = max(hi, end)
+		}
+		if hi-lo > len(buf) {
+			if e := c.Preload(ids[i]); e != nil && err == nil {
+				err = e
+			}
+			reads++
+			i++
+			continue
+		}
+		if e := b.readAt(buf[:hi-lo], int64(lo)); e != nil {
+			if err == nil {
+				err = e
+			}
+			i = j
+			continue
+		}
+		reads++
+		for k := i; k < j; k++ {
+			f := b.ix.Entry(int(ids[k]))
+			o := int(f.Off) - lo
+			if _, e := c.ensureBlob(ids[k], buf[o:o+int(f.Size)]); e != nil && err == nil {
+				err = e
+			}
+		}
+		i = j
+	}
+	return reads, err
+}
 
 // PrefetchMax is the largest blob (bytes) Prefetch takes.
 const PrefetchMax = 64 << 10

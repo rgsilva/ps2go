@@ -304,3 +304,50 @@ func TestBankCacheSlots(t *testing.T) {
 		t.Fatalf("%d sounds hold slots, want 6", seen)
 	}
 }
+
+// PreloadMany reads the sounds in as few reads as the buffer and the gaps
+// allow and uploads them in bank order.
+func TestPreloadMany(t *testing.T) {
+	setup(t, 0)
+	var sounds []snd.Sound
+	for i := 0; i < 30; i++ {
+		sounds = append(sounds, snd.Sound{Name: "s" + string(rune('a'+i)) + ".wav", Rate: 22050, PCM: make([]int16, 28*(20+i))})
+	}
+	path := t.TempDir() + "/t.snd"
+	if err := os.WriteFile(path, snd.BuildBank(sounds), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b, err := OpenBank("host:" + path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := NewBankCache(0, b, 64)
+	ids := []SoundID{12, 3, 4, 5, 29, 4, -1, 99, 28}
+	buf := make([]byte, 1<<20)
+	reads, err := c.PreloadMany(ids, buf[3:])
+	if err != nil || reads != 1 {
+		t.Fatalf("reads %d err %v", reads, err)
+	}
+	for _, id := range []SoundID{3, 4, 5, 12, 28, 29} {
+		if !c.Resident(id) {
+			t.Fatalf("sound %d not resident", id)
+		}
+	}
+	if c.Resident(6) || c.Slots() != 6 {
+		t.Fatalf("slots %d", c.Slots())
+	}
+	if !c.Play(12, 1, 0).Valid() {
+		t.Fatal("play")
+	}
+	// A buffer smaller than the run splits it; one smaller than a sound
+	// falls back to a plain Preload.
+	c2 := NewBankCache(0, b, 64)
+	reads, err = c2.PreloadMany([]SoundID{0, 1, 2, 3}, make([]byte, 1000))
+	if err != nil || reads < 2 || !c2.Resident(0) || !c2.Resident(3) {
+		t.Fatalf("split: reads %d err %v", reads, err)
+	}
+	c3 := NewBankCache(0, b, 64)
+	if reads, err = c3.PreloadMany([]SoundID{29}, make([]byte, 100)); err != nil || reads != 1 || !c3.Resident(29) {
+		t.Fatalf("small buffer: reads %d err %v", reads, err)
+	}
+}

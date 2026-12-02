@@ -82,19 +82,28 @@ func (b *Bank) FindKey(key []byte) int { return b.ix.FindBytes(key) }
 func (b *Bank) read(i int) ([]byte, error) {
 	e := b.ix.Entry(i)
 	p := b.scratch[:e.Size]
-	_, err := b.f.ReadAt(p, int64(e.Off))
+	if err := b.readAt(p, int64(e.Off)); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// readAt fills p from the archive at off, opening the file again after an
+// IOP reset.
+func (b *Bank) readAt(p []byte, off int64) error {
+	_, err := b.f.ReadAt(p, off)
 	if errors.Is(err, fio.ErrReset) {
 		// The IOP was reset since the file was opened.
 		b.f.Close()
 		f, oerr := fio.Open(b.path)
 		if oerr != nil {
-			return nil, oerr
+			return oerr
 		}
 		b.f = f
-		_, err = b.f.ReadAt(p, int64(e.Off))
+		_, err = b.f.ReadAt(p, off)
 	}
 	if err != nil && err != io.EOF {
-		return nil, err
+		return err
 	}
-	return p, nil
+	return nil
 }
