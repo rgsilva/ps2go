@@ -215,7 +215,7 @@ func TestPlayMissIsAsync(t *testing.T) {
 	if c.Play(1, 1, 0.5).Valid() || c.Resident(1) || len(fake.plays) != 0 {
 		t.Fatal("a miss played or loaded at once")
 	}
-	if c.skipped != 1 || !c.PrefetchBusy() {
+	if c.skipped != 1 || !c.PrefetchBusy() || !c.Waiting() {
 		t.Fatalf("skipped %d busy %v", c.skipped, c.PrefetchBusy())
 	}
 	steps := 0
@@ -231,7 +231,7 @@ func TestPlayMissIsAsync(t *testing.T) {
 		t.Fatalf("upload took %d frames for %d chunks: more than one DMA a frame", steps, chunks)
 	}
 	// The upload took longer than the late window: the play is lost.
-	if c.late != 0 || len(fake.plays) != 0 {
+	if c.late != 0 || len(fake.plays) != 0 || c.Waiting() {
 		t.Fatalf("late %d plays %d", c.late, len(fake.plays))
 	}
 	// A short one arrives in time and plays late, once.
@@ -244,6 +244,12 @@ func TestPlayMissIsAsync(t *testing.T) {
 	}
 	if c.late != 1 || len(fake.plays) != 1 || c.skipped != 3 {
 		t.Fatalf("late %d plays %d skipped %d", c.late, len(fake.plays), c.skipped)
+	}
+	if id, vol, _ := c.TakeLate(); id != 0 || vol != 0.5 {
+		t.Fatalf("late play %d vol %v", id, vol)
+	}
+	if id, _, _ := c.TakeLate(); id != NoSound {
+		t.Fatal("a second late play")
 	}
 	checkSPU(t, c, data)
 	s := GetStats()

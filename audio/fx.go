@@ -77,6 +77,8 @@ type loader struct {
 	q     [loadQ]SoundID
 	nq    int
 	late  [lateN]latePlay
+	done  [lateN]latePlay // late plays made, for TakeLate
+	nDone int
 	on    bool
 	ent   int
 	id    SoundID
@@ -508,6 +510,11 @@ func (c *Cache) finish(s int, id SoundID) {
 		p.id = NoSound
 		if p.until >= now && c.Play(id, p.vol, p.pan).Valid() {
 			c.late++
+			if l := &c.ld; l.nDone < lateN {
+				l.done[l.nDone] = *p
+				l.done[l.nDone].id = id
+				l.nDone++
+			}
 		}
 	}
 }
@@ -767,6 +774,31 @@ func (c *Cache) want(id SoundID, vol, pan float32) {
 	}
 	p := &l.late[w]
 	p.id, p.vol, p.pan, p.until = id, vol, pan, now+lateUS
+}
+
+// Waiting reports whether a play waits for an upload (the reads for it are
+// urgent).
+func (c *Cache) Waiting() bool {
+	now := sysNowUS()
+	for i := range c.ld.late {
+		if p := &c.ld.late[i]; p.id != NoSound && p.until >= now {
+			return true
+		}
+	}
+	return false
+}
+
+// TakeLate returns a play made late (when its upload ended) since the last
+// call, oldest first, or NoSound.
+func (c *Cache) TakeLate() (id SoundID, vol, pan float32) {
+	l := &c.ld
+	if l.nDone == 0 {
+		return NoSound, 0, 0
+	}
+	p := l.done[0]
+	copy(l.done[:], l.done[1:l.nDone])
+	l.nDone--
+	return p.id, p.vol, p.pan
 }
 
 // next starts the upload of the first queued sound that can get SPU RAM.
