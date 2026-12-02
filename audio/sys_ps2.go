@@ -19,11 +19,11 @@ uint32_t ps2go_aud_fed(void);
 uint32_t ps2go_aud_wakes(void);
 int ps2go_aud_available(void);
 int ps2go_aud_set_volume(int v);
-int ps2go_aud_adpcm_init(void);
-int ps2go_aud_load(int id, const void *data, int size);
-int ps2go_aud_free(int id);
 int ps2go_aud_voice_vol(int ch, int l, int r);
-int ps2go_aud_play(int ch, int id);
+int ps2go_spu_boot(int size);
+int ps2go_spu_trans(const void *data, int size, int spu_addr);
+int ps2go_spu_trans_done(void);
+int ps2go_spu_play(int ch, int spu_addr, int pitch, int l, int r);
 int ps2go_aud_prio(int feeder);
 */
 import "C"
@@ -40,7 +40,10 @@ func sysModules() error {
 	if _, err := sifrpc.LoadModuleBuffer(iop.Libsd); err != nil {
 		return err
 	}
-	_, err := sifrpc.LoadModuleBuffer(iop.Audsrv)
+	if _, err := sifrpc.LoadModuleBuffer(iop.Audsrv); err != nil {
+		return err
+	}
+	_, err := sifrpc.LoadModuleBuffer(iop.Sdrdrv)
 	return err
 }
 
@@ -61,19 +64,24 @@ func sysFeedOn(on bool) {
 	}
 	C.ps2go_aud_feed_on(C.int(v))
 }
-func sysRingRd() uint32       { return uint32(C.ps2go_aud_ring_rd()) }
-func sysRingCommit(wr uint32) { C.ps2go_aud_ring_commit(C.uint32_t(wr)) }
-func sysRingFlush() uint32    { return uint32(C.ps2go_aud_ring_flush()) }
-func sysUnderruns() uint32    { return uint32(C.ps2go_aud_underruns()) }
-func sysFed() uint32          { return uint32(C.ps2go_aud_fed()) }
-func sysSetVolume(v int) int  { return int(C.ps2go_aud_set_volume(C.int(v))) }
-func sysAdpcmInit() int       { return int(C.ps2go_aud_adpcm_init()) }
-func sysLoad(id int, data []byte) int {
-	return int(C.ps2go_aud_load(C.int(id), unsafe.Pointer(&data[0]), C.int(len(data))))
-}
-func sysFree(id int) int           { return int(C.ps2go_aud_free(C.int(id))) }
+func sysRingRd() uint32            { return uint32(C.ps2go_aud_ring_rd()) }
+func sysRingCommit(wr uint32)      { C.ps2go_aud_ring_commit(C.uint32_t(wr)) }
+func sysRingFlush() uint32         { return uint32(C.ps2go_aud_ring_flush()) }
+func sysUnderruns() uint32         { return uint32(C.ps2go_aud_underruns()) }
+func sysFed() uint32               { return uint32(C.ps2go_aud_fed()) }
+func sysSetVolume(v int) int       { return int(C.ps2go_aud_set_volume(C.int(v))) }
 func sysVoiceVol(ch, l, r int) int { return int(C.ps2go_aud_voice_vol(C.int(ch), C.int(l), C.int(r))) }
-func sysPlay(ch, id int) int       { return int(C.ps2go_aud_play(C.int(ch), C.int(id))) }
+func sysSpuBoot(size int) int      { return int(C.ps2go_spu_boot(C.int(size))) }
+
+// sysTrans copies data (16-byte aligned, a multiple of 16 bytes) to the IOP
+// and starts its DMA to SPU RAM at addr.
+func sysTrans(data []byte, addr int) int {
+	return int(C.ps2go_spu_trans(unsafe.Pointer(&data[0]), C.int(len(data)), C.int(addr)))
+}
+func sysTransDone() int { return int(C.ps2go_spu_trans_done()) }
+func sysPlayAt(ch, addr, pitch, l, r int) int {
+	return int(C.ps2go_spu_play(C.int(ch), C.int(addr), C.int(pitch), C.int(l), C.int(r)))
+}
 
 var (
 	lastTicks uint32

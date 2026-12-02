@@ -50,4 +50,9 @@ var (
 	//go:align 16
 	//go:embed audsrv.irx
 	Audsrv []byte
+	// libsd's RPC server: uploads to chosen SPU RAM addresses and voice
+	// starts for the effect cache.
+	//go:align 16
+	//go:embed sdrdrv.irx
+	Sdrdrv []byte
 )

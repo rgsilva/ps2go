@@ -116,6 +116,9 @@ func main() {
 	cache := audio.NewCache(0)
 	a, b, c, beep := cache.Register(bank, "tone_a.wav"), cache.Register(bank, "tone_b"), cache.Register(bank, "tone_c.wav"), cache.Register(bank, "beep.wav")
 	check(a >= 0 && b >= 0 && c >= 0 && beep >= 0, "register")
+	for _, id := range []audio.SoundID{a, b, c, beep} {
+		check(cache.Preload(id) == nil, "preload")
+	}
 	frames(30)
 
 	debug.Printf("AUDIOTEST phase pan\n")
@@ -174,7 +177,14 @@ func main() {
 		check(false, "second IOP reset")
 	}
 	frames(20)
-	check(cache.Play(a, 1, 0).Valid(), "play after the reset")
+	check(!cache.Play(a, 1, 0).Valid(), "a sample is not in SPU RAM after the reset")
+	for i := 0; i < 30 && !cache.Resident(a); i++ {
+		cache.PollPrefetch()
+		frames(1)
+	}
+	st1 := audio.GetStats()
+	debug.Printf("AUDIOTEST reload late=%d skipped=%d loads=%d step_max_us=%d\n", st1.Late, st1.Skipped, st1.Loads, st1.LoadStepMaxUS)
+	check(cache.Resident(a) && st1.Late == 1, "upload in steps and late play after the reset")
 	frames(90)
 	st2 := audio.GetStats()
 	check(st2.FeederAlive && st2.MusicPlaying, "music alive after the reset")

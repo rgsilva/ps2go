@@ -12,10 +12,9 @@ import (
 // A Bank is a sound effect archive (snd.BuildBank) on host: or cdrom0:. Only
 // its index is in memory; samples are read when a Cache needs them.
 type Bank struct {
-	path    string
-	f       *fio.File
-	ix      *snd.Index
-	scratch []byte
+	path string
+	f    *fio.File
+	ix   *snd.Index
 }
 
 // alignedBuf returns n bytes starting on a 64-byte boundary.
@@ -51,15 +50,7 @@ func OpenBank(path string) (*Bank, error) {
 		f.Close()
 		return nil, ErrFormat
 	}
-	b := &Bank{path: path, f: f, ix: ix}
-	max := 0
-	for i := 0; i < ix.Len(); i++ {
-		if s := int(ix.Entry(i).Size); s > max {
-			max = s
-		}
-	}
-	b.scratch = alignedBuf(max)
-	return b, nil
+	return &Bank{path: path, f: f, ix: ix}, nil
 }
 
 // Close closes the file.
@@ -77,15 +68,15 @@ func (b *Bank) Find(name string) int   { return b.ix.Find(snd.Key(name)) }
 // It does not allocate.
 func (b *Bank) FindKey(key []byte) int { return b.ix.FindBytes(key) }
 
-// read returns the blob of sound i in the bank's scratch buffer (valid until
-// the next read).
-func (b *Bank) read(i int) ([]byte, error) {
-	e := b.ix.Entry(i)
-	p := b.scratch[:e.Size]
-	if err := b.readAt(p, int64(e.Off)); err != nil {
-		return nil, err
+// reopen opens the file again after an IOP reset.
+func (b *Bank) reopen() error {
+	b.f.Close()
+	f, err := fio.Open(b.path)
+	if err != nil {
+		return err
 	}
-	return p, nil
+	b.f = f
+	return nil
 }
 
 // readAt fills p from the archive at off, opening the file again after an
@@ -94,12 +85,9 @@ func (b *Bank) readAt(p []byte, off int64) error {
 	_, err := b.f.ReadAt(p, off)
 	if errors.Is(err, fio.ErrReset) {
 		// The IOP was reset since the file was opened.
-		b.f.Close()
-		f, oerr := fio.Open(b.path)
-		if oerr != nil {
+		if oerr := b.reopen(); oerr != nil {
 			return oerr
 		}
-		b.f = f
 		_, err = b.f.ReadAt(p, off)
 	}
 	if err != nil && err != io.EOF {
