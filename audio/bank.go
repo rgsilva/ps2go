@@ -64,6 +64,9 @@ func (b *Bank) Name(i int) string { return b.ix.Name(i) }
 func (b *Bank) NameBytes(i int) []byte { return b.ix.NameBytes(i) }
 func (b *Bank) Find(name string) int   { return b.ix.Find(snd.Key(name)) }
 
+// Size is the SPU RAM sound i takes in a Cache.
+func (b *Bank) Size(i int) int { return span(int(b.ix.Entry(i).Size) - snd.BlobHeader) }
+
 // FindKey returns the index of the sound whose key (snd.Key) is key, or -1.
 // It does not allocate.
 func (b *Bank) FindKey(key []byte) int { return b.ix.FindBytes(key) }
