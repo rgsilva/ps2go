@@ -552,3 +552,37 @@ func TestPreloadMany(t *testing.T) {
 	}
 	checkSPU(t, c3, data)
 }
+
+// Looping sounds are refused: a voice and its sample are taken as free
+// after the sound's length, which a loop outlives.
+func TestLoopRefused(t *testing.T) {
+	setup(t, 0)
+	loop := noisy("loop.wav", 28*40, 2)
+	loop.Looped = true
+	sounds := []snd.Sound{noisy("a.wav", 28*40, 1), loop, noisy("c.wav", 28*40, 3)}
+	b := writeBank(t, sounds)
+	li, ci := SoundID(b.Find("loop.wav")), SoundID(b.Find("c.wav"))
+	c := NewCache(200 << 10)
+	if li < 0 || c.Register(b, "loop.wav") != NoSound || c.RegisterIndex(b, int(li)) != NoSound {
+		t.Fatal("a looping bank sound registered")
+	}
+	if c.AddBlob("l", snd.Blob(loop), 22050, 28*40) != NoSound {
+		t.Fatal("a looping blob registered")
+	}
+	if c.Register(b, "a.wav") == NoSound || c.AddBlob("x", blobOf(28), 22050, 28) == NoSound {
+		t.Fatal("one-shot sounds refused")
+	}
+	bc := NewBankCache(0, b, 4)
+	if bc.Preload(li) != ErrLoop || bc.Request(li) || bc.Play(li, 1, 0).Valid() || bc.Prefetch(li) {
+		t.Fatal("a bank cache took a looping sound")
+	}
+	if bc.Waiting() || !bc.Request(ci) {
+		t.Fatal("queue after the looping sound")
+	}
+	for i := 0; i < 20 && !bc.Resident(ci); i++ {
+		frame(bc)
+	}
+	if !bc.Resident(ci) || bc.Resident(li) {
+		t.Fatal("the queue stopped at the looping sound")
+	}
+}

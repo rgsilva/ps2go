@@ -46,7 +46,6 @@ type entry struct {
 	size    int // ADPCM bytes (the blob without its header)
 	pitch   int
 	durUS   int64
-	loop    bool
 	res     bool // in SPU RAM, playable
 	loading bool // holds SPU RAM while its upload runs
 	pinned  bool // never evicted
@@ -109,7 +108,9 @@ type loader struct {
 // StartRead when the file service may read. Preload, Pin and PreloadMany
 // upload at once and wait (for boot).
 //
-// Use one Cache per program. Sounds that loop are not supported.
+// Use one Cache per program. Sounds that loop are refused (Register,
+// RegisterIndex and AddBlob return NoSound; a bank cache never plays one):
+// a voice and its sample are free after the sound's length.
 type Cache struct {
 	base, end int // SPU RAM the cache manages
 	ents      []entry
@@ -223,7 +224,7 @@ func (c *Cache) take(id SoundID) int {
 	be := c.bank.ix.Entry(int(id))
 	e := &c.ents[s]
 	e.sid, e.bank, e.idx, e.size = id, c.bank, int(id), int(be.Size)-snd.BlobHeader
-	e.pitch, e.durUS, e.loop = int(snd.Pitch(int(be.Rate))), int64(be.Frames)*1000000/int64(be.Rate)+8000, be.Loop
+	e.pitch, e.durUS = int(snd.Pitch(int(be.Rate))), int64(be.Frames)*1000000/int64(be.Rate)+8000
 	e.res, e.loading, e.pinned, e.addr, e.lastUse, e.busyEnd = false, false, false, 0, 0, 0
 	c.slotOf[id] = int16(s)
 	return s
@@ -304,7 +305,7 @@ func blobPitch(blob []byte) int {
 // NoSound when the bank lacks it.
 func (c *Cache) Register(b *Bank, name string) SoundID {
 	i := b.Find(name)
-	if i < 0 {
+	if i < 0 || b.ix.Entry(i).Loop {
 		return NoSound
 	}
 	if c.slotOf != nil {
@@ -328,9 +329,19 @@ func (c *Cache) Register(b *Bank, name string) SoundID {
 	return id
 }
 
+// blobLoops reports whether ADPCM blocks make a voice repeat.
+func blobLoops(adpcm []byte) bool {
+	for o := 1; o < len(adpcm); o += snd.BlockBytes {
+		if adpcm[o]&snd.FlagRepeat != 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // AddBlob registers a sound given as an upload blob (snd.Blob).
 func (c *Cache) AddBlob(name string, blob []byte, rate, frames int) SoundID {
-	if c.full() || c.slotOf != nil || len(blob) <= snd.BlobHeader {
+	if c.full() || c.slotOf != nil || len(blob) <= snd.BlobHeader || blobLoops(blob[snd.BlobHeader:]) {
 		return NoSound
 	}
 	raw := alignedBuf(len(blob))
@@ -343,7 +354,7 @@ func (c *Cache) AddBlob(name string, blob []byte, rate, frames int) SoundID {
 // RegisterIndex adds sound i of bank (no upload, no copy of its name).
 // It returns NoSound when i is out of range or the cache is full.
 func (c *Cache) RegisterIndex(b *Bank, i int) SoundID {
-	if i < 0 || i >= b.Len() {
+	if i < 0 || i >= b.Len() || b.ix.Entry(i).Loop {
 		return NoSound
 	}
 	if c.slotOf != nil {
@@ -357,7 +368,7 @@ func (c *Cache) RegisterIndex(b *Bank, i int) SoundID {
 	}
 	e := b.ix.Entry(i)
 	c.ents = append(c.ents, entry{bank: b, idx: i, size: int(e.Size) - snd.BlobHeader, pitch: int(snd.Pitch(int(e.Rate))),
-		durUS: int64(e.Frames)*1000000/int64(e.Rate) + 8000, loop: e.Loop})
+		durUS: int64(e.Frames)*1000000/int64(e.Rate) + 8000})
 	return SoundID(len(c.ents) - 1)
 }
 
@@ -608,6 +619,9 @@ func (c *Cache) preload(id SoundID, blob []byte) error {
 	if id < 0 || int(id) >= c.Sounds() {
 		return ErrNoSpace
 	}
+	if c.loops(id) {
+		return ErrLoop
+	}
 	s := c.take(id)
 	if s < 0 {
 		return ErrNoSpace
@@ -716,6 +730,13 @@ func (c *Cache) PreloadMany(ids []SoundID, buf []byte) (reads int, err error) {
 
 // ---- uploads in steps ----
 
+// ErrLoop is returned for a sound that loops (not supported).
+var ErrLoop = errors.New("audio: looping sound")
+
+// loops reports whether a bank cache's sound id loops (other caches refuse
+// such sounds when they are registered).
+func (c *Cache) loops(id SoundID) bool { return c.slotOf != nil && c.bank.ix.Entry(int(id)).Loop }
+
 // queued reports whether id waits for upload or is being uploaded.
 func (c *Cache) queued(id SoundID) int {
 	for i := 0; i < c.ld.nq; i++ {
@@ -729,7 +750,7 @@ func (c *Cache) queued(id SoundID) int {
 // Request queues a sound for upload (no read now). It reports whether the
 // sound is resident, uploading or queued.
 func (c *Cache) Request(id SoundID) bool {
-	if id < 0 || int(id) >= c.Sounds() {
+	if id < 0 || int(id) >= c.Sounds() || c.loops(id) {
 		return false
 	}
 	if c.Resident(id) || c.ld.on && c.ld.id == id || c.queued(id) >= 0 {
@@ -990,7 +1011,7 @@ func init() {
 // invalid (the play happens late if the upload ends soon); so is it when no
 // voice is free or the audio is not running.
 func (c *Cache) Play(id SoundID, vol, pan float32) Voice {
-	if id < 0 || int(id) >= c.Sounds() {
+	if id < 0 || int(id) >= c.Sounds() || c.loops(id) {
 		return Voice{}
 	}
 	if !ensure() {
