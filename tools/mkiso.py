@@ -24,6 +24,8 @@ import time
 SECTOR = 2048
 SYSTEM_ID = b"PLAYSTATION"
 DVD_PATH_TABLE = 257  # L path table sector that cdvdman reads on DVD media
+FILE_MAX = (1 << 31) - 1  # the console's file sizes and seeks are signed 32-bit
+IMAGE_MAX = (1 << 32) - 1  # largest image file (FAT32, 32-bit sizes)
 
 
 def both16(n):
@@ -95,8 +97,8 @@ def build(out, elf, extras, volume, elf_name):
 
     sizes = [len(d) if isinstance(d, bytes) else os.path.getsize(d) for _, d in files]
     for (name, _), size in zip(files, sizes):
-        if size >= 1 << 32:
-            sys.exit(f"{name.decode()}: 4 GiB or more")
+        if size > FILE_MAX:
+            sys.exit(f"{name.decode()}: {size} bytes, over the console's file limit of {FILE_MAX}")
 
     # Layout: 0-15 system area, 16 PVD, 17 terminator, 18-256 zero,
     # 257 path table (L), 258 path table (M), 259.. root directory, then
@@ -122,6 +124,8 @@ def build(out, elf, extras, volume, elf_name):
         placed.append((name, extent, size))
         extent += max(sectors(size), 1)
     total = extent
+    if total * SECTOR > IMAGE_MAX:
+        sys.exit(f"{out}: the image would take {total * SECTOR} bytes, over the limit of {IMAGE_MAX}")
     root = root_dir(placed, root_size)
     assert len(root) == root_size
     if root_size > SECTOR:
