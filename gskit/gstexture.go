@@ -203,6 +203,30 @@ func (t *GSTexture) uploadSelf(gs GSGlobal) error {
 	return nil
 }
 
+// UploadPixels sends the pixel data of a T4 or T8 texture to its VRAM
+// (SetSize, SetPSM, SetVRAM) without its palette: the caller sends that
+// with SendCLUT, so a palette smaller than the 64 or 1024 bytes Upload
+// writes can sit in a block of its own. The data must stay as it is until
+// the DMA is done.
+func (t *GSTexture) UploadPixels(gs GSGlobal, data []byte) {
+	t.data = data
+	t.native.Mem = (*C.uint)(unsafe.Pointer(&data[0]))
+	clut := t.native.Clut
+	t.native.Clut = nil
+	C.gsKit_texture_upload(gs.toNative(), t.native)
+	t.native.Clut = clut
+}
+
+// SendCLUT sends w x h CT32 palette entries (a raster of 4-byte entries) to
+// vram (256-byte aligned): 8x8 entries fill the first block of a CSM1 CLUT.
+// Flush the data cache first.
+func SendCLUT(clut []byte, w, h int, vram uint32) {
+	if len(clut) < w*h*4 {
+		panic("gskit: palette too short")
+	}
+	C.gsKit_texture_send((*C.uint)(unsafe.Pointer(&clut[0])), C.int(w), C.int(h), C.uint(vram), C.uint(GS_PSM_CT32), 1, C.GS_CLUT_PALLETE)
+}
+
 // SetData attaches the pixel data without uploading it (for Reupload).
 func (t *GSTexture) SetData(data []byte) { t.data = data }
 
