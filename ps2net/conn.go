@@ -24,7 +24,8 @@ type Conn struct {
 	fd     int
 	rd, wr time.Time
 	closed bool
-	rb     []byte // EE-side receive ring, nil without one
+	up     bool // DialStart: the connection is made
+	rb    []byte // EE-side receive ring, nil without one
 	rh, rn int    // ring head and byte count
 	rerr   error  // error met by Pump, returned when the ring is empty
 }
@@ -63,6 +64,59 @@ func Dial(addr string) (*Conn, error) {
 	}
 	d.SetSockOpt(fd, 6, 1, 1) // TCP_NODELAY
 	return &Conn{fd: fd}, nil
+}
+
+// DialStart begins a connection to "host:port" without waiting for it (a
+// name is still resolved first): poll Connected, give up with Close. The
+// socket stays non-blocking, which the Conn's calls do not mind.
+func DialStart(addr string) (*Conn, error) {
+	host, ps, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	port, err := strconv.ParseUint(ps, 10, 16)
+	if err != nil {
+		return nil, netdev.ErrMalAddr
+	}
+	d := &Driver{}
+	ip, err := d.GetHostByName(host)
+	if err != nil {
+		return nil, err
+	}
+	fd, err := d.Socket(netdev.AF_INET, netdev.SOCK_STREAM, netdev.IPPROTO_TCP)
+	if err != nil {
+		return nil, err
+	}
+	ret := cconnectStart(fd, uint32(toC(ip)), uint32(port))
+	if ret < 0 {
+		d.Close(fd)
+		return nil, cerr("connect", ret)
+	}
+	d.SetSockOpt(fd, 6, 1, 1) // TCP_NODELAY
+	return &Conn{fd: fd, up: ret > 0}, nil
+}
+
+// Connected reports whether the connection DialStart began is up, and its
+// error once it failed. It does not wait.
+func (c *Conn) Connected() (bool, error) {
+	if c.closed {
+		return false, errClosed
+	}
+	if c.up {
+		return true, nil
+	}
+	ret := cready(c.fd, 1)
+	if ret < 0 {
+		return false, cerr("connect", ret)
+	}
+	if ret == 0 {
+		return false, nil
+	}
+	if e := csockerr(c.fd); e < 0 {
+		return false, cerr("connect", e)
+	}
+	c.up = true
+	return true, nil
 }
 
 // waitFor polls until the socket is ready (want 0 read, 1 write). With a

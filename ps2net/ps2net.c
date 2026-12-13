@@ -83,6 +83,29 @@ int ps2go_connect(int s, unsigned int ip, unsigned short port) {
 	return ps2ipc_connect(s, (struct sockaddr *)&a, sizeof(a)) < 0 ? fail(s) : 0;
 }
 
+// lwip's FIONBIO and EINPROGRESS as the stack on the IOP numbers them.
+#define LWIP_FIONBIO 0x8004667e
+#define LWIP_EINPROGRESS 115
+
+// Starts a connection without waiting (the socket becomes non-blocking):
+// 1 connected at once, 0 in progress, or -errno.
+int ps2go_connect_start(int s, unsigned int ip, unsigned short port) {
+	int on = 1;
+	if (ps2ipc_ioctl(s, LWIP_FIONBIO, &on) < 0) {
+		return fail(s);
+	}
+	struct sockaddr_in a;
+	addr(&a, ip, port);
+	if (ps2ipc_connect(s, (struct sockaddr *)&a, sizeof(a)) >= 0) {
+		return 1;
+	}
+	int err = pending(s);
+	return err == 0 || err == LWIP_EINPROGRESS ? 0 : -err;
+}
+
+// The socket's pending error (SO_ERROR) as -errno, 0 when none.
+int ps2go_sockerr(int s) { return -pending(s); }
+
 int ps2go_listen(int s, int backlog) {
 	return ps2ipc_listen(s, backlog) < 0 ? fail(s) : 0;
 }
