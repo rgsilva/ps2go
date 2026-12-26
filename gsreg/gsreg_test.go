@@ -49,3 +49,23 @@ func TestDither(t *testing.T) {
 		t.Fatal("bool")
 	}
 }
+
+// TestSpriteUV steps the UV the way the GS does (from the vertex, sampled at
+// each pixel's top-left corner, nearest texel) and wants the texel under
+// each pixel's centre.
+func TestSpriteUV(t *testing.T) {
+	for _, c := range [][3]int{{249, 2, 4}, {0, 4, 8}, {5, 4, 4}, {0, 9, 10}, {21, 8, 6}, {10, 1, 93}, {3, 9, 12}, {0, 8, 4}} {
+		t0, n, px := c[0], c[1], c[2]
+		u0, u1 := SpriteUV(t0, n, px)
+		if u0*16 != float32(int(u0*16)) || u1*16 != float32(int(u1*16)) {
+			t.Fatalf("%v: %v %v not in 1/16", c, u0, u1)
+		}
+		for i := 0; i < px; i++ {
+			got := int(u0 + float32(i)*(u1-u0)/float32(px))
+			want := t0 + (2*i+1)*n/(2*px)
+			if got != want {
+				t.Fatalf("%v: pixel %d reads texel %d, want %d", c, i, got, want)
+			}
+		}
+	}
+}
