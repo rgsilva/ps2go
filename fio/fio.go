@@ -172,14 +172,64 @@ type File struct {
 	alen   int
 	ares   int
 	abuf   []byte
+	aoff   int64
 }
 
 // Started read states.
 const (
 	readIdle = iota
+	readSeek // the seek before the read is in flight
 	readBusy
 	readDone
 )
+
+// SeekWait makes StartRead seek with a call that waits (as before the
+// started seek), for comparisons.
+var SeekWait bool
+
+// Timed makes Stat add up the time of the calls.
+var Timed bool
+
+// An Op counts calls of one kind and their EE cycles (ticks.Hz); the
+// sums wrap: take differences.
+type Op struct {
+	N     uint32
+	Ticks uint32
+}
+
+// Stats are the calls by kind. Open: Open, Close, Dir. Seek: a seek that
+// waits (ReadAt, Read, StartRead with SeekWait), Walk the bytes such seeks
+// moved by (from the start when backwards: what FAT walks). SeekStart: a
+// started seek. Start: a started read's request. Poll: Busy and ReadDone
+// checks. Wait: waits for a started read or seek. Read: reads that wait.
+type Stats struct {
+	Open, Seek, SeekStart, Start, Poll, Wait, Read Op
+	Walk                                           uint64
+}
+
+// Stat is updated while Timed is set.
+var Stat Stats
+
+func (o *Op) add(t0 uint32) {
+	o.N++
+	o.Ticks += sysTicks() - t0
+}
+
+func now() uint32 {
+	if !Timed {
+		return 0
+	}
+	return sysTicks()
+}
+
+// walked is the distance a seek from pos to off follows the file's
+// clusters: forwards from pos, else from the start.
+func walked(pos, off int64) uint64 {
+	if pos >= 0 && off >= pos {
+		return uint64(off - pos)
+	}
+	return uint64(off)
+}
 
 // inflight is the file whose started read the file service is doing; one
 // at a time.
@@ -191,9 +241,76 @@ func settle() {
 	if inflight == nil {
 		return
 	}
-	inflight.ares = sysReadWait()
-	inflight.astate = readDone
+	t0 := now()
+	f := inflight
+	if f.astate == readSeek {
+		f.seekDone(sysSeekWait())
+		if f.astate == readBusy {
+			f.ares = sysReadWait()
+		}
+	} else {
+		f.ares = sysReadWait()
+	}
+	f.astate = readDone
 	inflight = nil
+	if Timed {
+		Stat.Wait.add(t0)
+	}
+}
+
+// seekDone takes the started seek's result r: the read starts, or the
+// read fails with r.
+func (f *File) seekDone(r int) {
+	off := f.aoff
+	if r != int(off) {
+		f.fdpos = -1
+		if r >= 0 {
+			r = -5
+		}
+		f.ares, f.astate = r, readDone
+		return
+	}
+	t0 := now()
+	r = sysReadStart(f.fd, f.abuf)
+	if Timed {
+		Stat.Start.add(t0)
+	}
+	if r < 0 {
+		f.fdpos = -1
+		f.ares, f.astate = r, readDone
+		return
+	}
+	f.fdpos = off + int64(f.alen)
+	f.astate = readBusy
+}
+
+// advance moves f's started read on without waiting; it reports whether
+// the read is done (its result in ares). f is inflight.
+func (f *File) advance() bool {
+	t0 := now()
+	if f.astate == readSeek {
+		r, ok := sysSeekPoll()
+		if Timed {
+			Stat.Poll.add(t0)
+		}
+		if !ok {
+			return false
+		}
+		f.seekDone(r)
+		if f.astate == readDone {
+			return true
+		}
+		t0 = now()
+	}
+	r, ok := sysReadPoll()
+	if Timed {
+		Stat.Poll.add(t0)
+	}
+	if !ok {
+		return false
+	}
+	f.ares, f.astate = r, readDone
+	return true
 }
 
 // Open opens the named file for reading.
@@ -208,7 +325,11 @@ func Open(path string) (*File, error) {
 	if err := bind(); err != nil {
 		return nil, err
 	}
+	t0 := now()
 	fd := sysOpen(dev.path(path[len(dev.prefix):]))
+	if Timed {
+		Stat.Open.add(t0)
+	}
 	if fd < 0 {
 		return nil, &fs.PathError{Op: "open", Path: path, Err: dev.errno(Errno(fd))}
 	}
@@ -272,11 +393,27 @@ func (f *File) usable(op string) error {
 // fill reads len(p) bytes at off; p must lie inside the file.
 func (f *File) fill(p []byte, off int64) error {
 	if f.fdpos != off {
-		if r := sysSeek(f.fd, off, io.SeekStart); r < 0 {
+		t0 := now()
+		r := sysSeek(f.fd, off, io.SeekStart)
+		if Timed {
+			Stat.Seek.add(t0)
+			Stat.Walk += walked(f.fdpos, off)
+		}
+		if r < 0 {
 			return &fs.PathError{Op: "seek", Path: f.path, Err: Errno(r)}
 		}
 		f.fdpos = off
 	}
+	t0 := now()
+	err := f.readAll(p)
+	if Timed {
+		Stat.Read.add(t0)
+	}
+	return err
+}
+
+// readAll reads len(p) bytes at the file service's offset.
+func (f *File) readAll(p []byte) error {
 	for done := 0; done < len(p); {
 		n := len(p) - done
 		if n > maxChunk {
@@ -386,7 +523,12 @@ func (f *File) Close() error {
 	if f.gen != sysGeneration() {
 		return nil
 	}
-	if r := sysClose(f.fd); r < 0 {
+	t0 := now()
+	r := sysClose(f.fd)
+	if Timed {
+		Stat.Open.add(t0)
+	}
+	if r < 0 {
 		return &fs.PathError{Op: "close", Path: f.path, Err: Errno(r)}
 	}
 	return nil
@@ -397,7 +539,11 @@ func (f *File) Close() error {
 // inside the file, hold at most 1 MiB and stay untouched until ReadDone
 // says done. The file service does one request at a time: StartRead never
 // waits for another file's started read and returns ErrBusy instead (see
-// Busy); the other calls of this package wait for it.
+// Busy); the other calls of this package wait for it. A read away from the
+// file service's offset starts with a seek that does not wait either (on a
+// FAT drive the seek follows the cluster chain, from the start when it goes
+// backwards: tens to hundreds of ms); the read itself starts on a later
+// Busy or ReadDone.
 func (f *File) StartRead(p []byte, off int64) error {
 	mu.Lock()
 	defer mu.Unlock()
@@ -413,13 +559,40 @@ func (f *File) StartRead(p []byte, off int64) error {
 	if off < 0 || len(p) == 0 || len(p) > maxChunk || off+int64(len(p)) > f.size {
 		return &fs.PathError{Op: "read", Path: f.path, Err: errors.New("bad range")}
 	}
+	if f.fdpos != off && !SeekWait {
+		t0 := now()
+		r := sysSeekStart(f.fd, off)
+		if Timed {
+			Stat.SeekStart.add(t0)
+			Stat.Walk += walked(f.fdpos, off)
+		}
+		if r < 0 {
+			f.fdpos = -1
+			return &fs.PathError{Op: "seek", Path: f.path, Err: Errno(r)}
+		}
+		f.fdpos = -1
+		f.astate, f.alen, f.abuf, f.aoff = readSeek, len(p), p, off
+		inflight = f
+		return nil
+	}
 	if f.fdpos != off {
-		if r := sysSeek(f.fd, off, io.SeekStart); r < 0 {
+		t0 := now()
+		r := sysSeek(f.fd, off, io.SeekStart)
+		if Timed {
+			Stat.Seek.add(t0)
+			Stat.Walk += walked(f.fdpos, off)
+		}
+		if r < 0 {
 			f.fdpos = -1
 			return &fs.PathError{Op: "seek", Path: f.path, Err: Errno(r)}
 		}
 	}
-	if r := sysReadStart(f.fd, p); r < 0 {
+	t0 := now()
+	r := sysReadStart(f.fd, p)
+	if Timed {
+		Stat.Start.add(t0)
+	}
+	if r < 0 {
 		f.fdpos = -1
 		return &fs.PathError{Op: "read", Path: f.path, Err: Errno(r)}
 	}
@@ -445,11 +618,9 @@ func pollInflight() bool {
 	if inflight == nil {
 		return true
 	}
-	r, ok := sysReadPoll()
-	if !ok {
+	if !inflight.advance() {
 		return false
 	}
-	inflight.ares, inflight.astate = r, readDone
 	inflight = nil
 	return true
 }
@@ -459,15 +630,13 @@ func pollInflight() bool {
 func (f *File) ReadDone() (bool, error) {
 	mu.Lock()
 	defer mu.Unlock()
-	if f.astate == readBusy {
+	if f.astate == readBusy || f.astate == readSeek {
 		if inflight != f {
 			return true, &fs.PathError{Op: "read", Path: f.path, Err: ErrReset}
 		}
-		r, ok := sysReadPoll()
-		if !ok {
+		if !f.advance() {
 			return false, nil
 		}
-		f.ares, f.astate = r, readDone
 		inflight = nil
 	}
 	if f.astate != readDone {

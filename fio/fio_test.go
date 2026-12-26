@@ -210,3 +210,82 @@ func TestBusy(t *testing.T) {
 		}
 	}
 }
+
+// A StartRead away from the file service's offset starts the seek and
+// returns; the read follows on a poll. SeekWait seeks at once. A call that
+// waits finishes both. Timed counts the calls.
+func TestStartedSeek(t *testing.T) {
+	data := make([]byte, 8192)
+	for i := range data {
+		data[i] = byte(i * 11)
+	}
+	path := filepath.Join(t.TempDir(), "s.bin")
+	os.WriteFile(path, data, 0o644)
+	f, err := Open("host:" + path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	Timed = true
+	defer func() { Timed = false }()
+	Stat = Stats{}
+	p := make([]byte, 100)
+	s0 := HostSeeks
+	if err := f.StartRead(p, 4000); err != nil || f.astate != readSeek || HostSeeks != s0+1 {
+		t.Fatalf("started seek: %v state %d", err, f.astate)
+	}
+	if !Busy() {
+		t.Fatal("not busy during the seek")
+	}
+	for spin := 0; ; spin++ {
+		if spin > 100 {
+			t.Fatal("never done")
+		}
+		if done, err := f.ReadDone(); done {
+			if err != nil || !bytes.Equal(p, data[4000:4100]) {
+				t.Fatalf("read after the seek: %v", err)
+			}
+			break
+		}
+	}
+	if Stat.SeekStart.N != 1 || Stat.Start.N != 1 || Stat.Walk != 4000 || Stat.Seek.N != 0 {
+		t.Fatalf("stats %+v", Stat)
+	}
+	// The next piece follows on: no seek.
+	if err := f.StartRead(p, 4100); err != nil || f.astate != readBusy || HostSeeks != s0+1 {
+		t.Fatalf("follow-on read: %v state %d", err, f.astate)
+	}
+	q := make([]byte, 10)
+	if _, err := f.ReadAt(q, 0); err != nil || !bytes.Equal(q, data[:10]) {
+		t.Fatal(err)
+	}
+	if done, err := f.ReadDone(); !done || err != nil || !bytes.Equal(p, data[4100:4200]) {
+		t.Fatalf("settled: %v", err)
+	}
+	// A blocking call during a started seek: the seek, then the read.
+	if err := f.StartRead(p, 6000); err != nil || f.astate != readSeek {
+		t.Fatal(err)
+	}
+	if _, err := f.ReadAt(q, 20); err != nil || !bytes.Equal(q, data[20:30]) {
+		t.Fatal(err)
+	}
+	if done, err := f.ReadDone(); !done || err != nil || !bytes.Equal(p, data[6000:6100]) {
+		t.Fatalf("settled seek: %v", err)
+	}
+	if Stat.Wait.N < 2 {
+		t.Fatalf("waits %d", Stat.Wait.N)
+	}
+	SeekWait = true
+	defer func() { SeekWait = false }()
+	if err := f.StartRead(p, 100); err != nil || f.astate != readBusy || HostSeeks != s0+2 || Stat.Seek.N == 0 {
+		t.Fatalf("SeekWait: %v state %d seeks %d", err, f.astate, HostSeeks-s0)
+	}
+	for {
+		if done, err := f.ReadDone(); done {
+			if err != nil || !bytes.Equal(p, data[100:200]) {
+				t.Fatal(err)
+			}
+			break
+		}
+	}
+}

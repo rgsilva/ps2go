@@ -6,6 +6,14 @@
 #include <kernel.h>
 #include <sifrpc.h>
 #include <fileio.h>
+#include <fileio-common.h>
+
+// The file service's RPC client and semaphores (libkernel's fileio.c).
+extern SifRpcClientData_t _fio_cd;
+extern int _fio_io_sema;
+extern int _fio_completion_sema;
+extern int _fio_recv_data[512];
+void _fio_intr(void);
 
 // Binds the RPC client again; fioExit clears the binding an IOP reset left
 // stale.
@@ -57,4 +65,44 @@ int ps2go_fio_read_wait(void) {
 	fioSync(FIO_WAIT, &res);
 	fioSetBlockMode(FIO_WAIT);
 	return res;
+}
+
+static struct _fio_lseek_arg seek_arg __attribute__((aligned(64)));
+
+// A seek from the start that the file service does while the EE goes on
+// (fioLseek always waits): the RPC of fioLseek in NOWAIT mode.
+int ps2go_fio_seek_start(int fd, int off) {
+	int r = fioInit();
+	if (r < 0) {
+		return r;
+	}
+	WaitSema(_fio_io_sema);
+	WaitSema(_fio_completion_sema);
+	seek_arg.p.fd = fd;
+	seek_arg.offset = off;
+	seek_arg.whence = FIO_SEEK_SET;
+	r = sceSifCallRpc(&_fio_cd, FIO_F_LSEEK, SIF_RPC_M_NOWAIT, &seek_arg, sizeof seek_arg,
+		_fio_recv_data, 4, (void *)_fio_intr, NULL);
+	if (r < 0) {
+		SignalSema(_fio_completion_sema);
+	}
+	SignalSema(_fio_io_sema);
+	return r < 0 ? r : 0;
+}
+
+// 1 and the new offset (or the error) in *res when the started seek is
+// done, else 0.
+int ps2go_fio_seek_poll(int *res) {
+	if (PollSema(_fio_completion_sema) < 0) {
+		return 0;
+	}
+	SignalSema(_fio_completion_sema);
+	*res = *(volatile int *)UNCACHED_SEG(&_fio_recv_data[0]);
+	return 1;
+}
+
+int ps2go_fio_seek_wait(void) {
+	WaitSema(_fio_completion_sema);
+	SignalSema(_fio_completion_sema);
+	return *(volatile int *)UNCACHED_SEG(&_fio_recv_data[0]);
 }

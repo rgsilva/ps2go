@@ -12,6 +12,9 @@ int ps2go_fio_seek(int fd, int off, int whence);
 int ps2go_fio_read_start(int fd, void *buf, int n);
 int ps2go_fio_read_poll(int *res);
 int ps2go_fio_read_wait(void);
+int ps2go_fio_seek_start(int fd, int off);
+int ps2go_fio_seek_poll(int *res);
+int ps2go_fio_seek_wait(void);
 */
 import "C"
 
@@ -19,7 +22,10 @@ import (
 	"unsafe"
 
 	"github.com/rgsilva/ps2go/sifrpc"
+	"github.com/rgsilva/ps2go/ticks"
 )
+
+func sysTicks() uint32 { return ticks.Now() }
 
 func sysGeneration() int { return sifrpc.Generation() }
 
@@ -61,3 +67,12 @@ func sysReadPoll() (int, bool) {
 }
 
 func sysReadWait() int { return int(C.ps2go_fio_read_wait()) }
+
+func sysSeekStart(fd int, off int64) int { return int(C.ps2go_fio_seek_start(C.int(fd), C.int(off))) }
+
+func sysSeekPoll() (int, bool) {
+	ok := C.ps2go_fio_seek_poll(&pollRes) != 0
+	return int(pollRes), ok
+}
+
+func sysSeekWait() int { return int(C.ps2go_fio_seek_wait()) }
