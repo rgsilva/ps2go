@@ -196,6 +196,9 @@ func main() {
 		check(g.Close() == nil, "close")
 		check(g.Close() != nil, "double close")
 	}
+	if mass {
+		massWrites()
+	}
 	data, err := fio.ReadFile(path)
 	check(err == nil && len(data) == fileSize && data[fileSize-1] == pat(fileSize-1), "ReadFile")
 

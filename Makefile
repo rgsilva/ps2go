@@ -115,6 +115,9 @@ $(USB_IMAGE): $(BUILD)/fiotest.dat
 check-fiotest-mass: $(BUILD)/fiotest.elf $(USB_IMAGE)
 	$(Q)ln -f $< $(BUILD)/mass/fiotest.elf && touch $(BUILD)/mass/fiotest.mass
 	$(PS2TEST) --until 'FIOTEST PASS' --timeout 60 $(PS2TEST_USB) $(BUILD)/mass/fiotest.elf
+	$(Q)[ "$$(mtype -i $(USB_IMAGE) ::wtest.txt)" = "$$(printf 'fiotest write\nkey=value')" ] && \
+	  mdir -i $(USB_IMAGE) ::sub/w.bin | grep -q ' 100 ' && echo "check fiotest-mass: the host reads the written files" \
+	  || { echo "check fiotest-mass: FAIL (written files on the image)"; exit 1; }
 
 check: $(BUILD)/smoke.elf $(BUILD)/fiotest.elf $(BUILD)/fiotest.dat $(BUILD)/fiotest.iso check-padtest check-mctest check-audio check-fiotest-mass
 	# Host tests under a memory and time cap: a leaking test fails the check

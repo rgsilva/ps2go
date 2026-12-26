@@ -1,7 +1,8 @@
 // Package fio reads files from the console's devices through the IOP's
 // file service (ps2sdk fileio, FIO RPC): host: (PCSX2's host filesystem,
 // ps2link), cdrom0: (the disc) and mass: (a USB drive, once package usbmass
-// has loaded its modules). Read-only.
+// has loaded its modules). Files are read on every device; WriteFile
+// writes a whole file on mass: only.
 //
 // A path is "<device>:<name>". For cdrom0: slashes become backslashes, the
 // name is upper-cased and ";1" is appended when there is no version, so
@@ -27,6 +28,9 @@ import (
 // ErrReset is returned by a File that was opened before an IOP reset.
 var ErrReset = errors.New("fio: file invalidated by an IOP reset")
 
+// ErrReadOnly is WriteFile's error on a device it does not write.
+var ErrReadOnly = errors.New("fio: device is read-only")
+
 // ErrBusy is StartRead's error while another file's started read is not
 // finished; the caller tries again later.
 var ErrBusy = errors.New("fio: file service busy")
@@ -43,12 +47,13 @@ type device struct {
 	prefix string
 	path   func(name string) string
 	errno  func(Errno) Errno
+	write  bool // WriteFile allowed
 }
 
 var devices = []device{
-	{"host:", func(n string) string { return "host:" + n }, missing(-5)},
-	{"cdrom0:", cdromPath, missing(-1)},
-	{"mass:", func(n string) string { return "mass:" + n }, massErrno},
+	{"host:", func(n string) string { return "host:" + n }, missing(-5), false},
+	{"cdrom0:", cdromPath, missing(-1), false},
+	{"mass:", func(n string) string { return "mass:" + n }, massErrno, true},
 }
 
 func missing(code Errno) func(Errno) Errno {
@@ -105,6 +110,8 @@ func (e Errno) Error() string {
 		return "no such device"
 	case -21:
 		return "is a directory"
+	case -28:
+		return "no space left"
 	}
 	return "IOP error " + itoa(int(e))
 }
@@ -651,4 +658,54 @@ func (f *File) ReadDone() (bool, error) {
 		return true, &fs.PathError{Op: "read", Path: f.path, Err: io.ErrUnexpectedEOF}
 	}
 	return true, nil
+}
+
+// writeChunk is the largest piece of one write RPC.
+const writeChunk = 32 << 10
+
+// Writable reports whether WriteFile writes on the device of path.
+func Writable(path string) bool {
+	dev := findDevice(path)
+	return dev != nil && dev.write
+}
+
+// WriteFile writes data to the named file, which it creates or cuts to
+// zero first (open write-only, create, truncate; write; close). mass:
+// only; other devices return ErrReadOnly. A failure part way leaves the
+// file with the bytes written so far.
+func WriteFile(path string, data []byte) error {
+	dev := findDevice(path)
+	if dev == nil {
+		return &fs.PathError{Op: "create", Path: path, Err: errors.New("unknown device")}
+	}
+	if !dev.write {
+		return &fs.PathError{Op: "create", Path: path, Err: ErrReadOnly}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	settle()
+	if err := bind(); err != nil {
+		return err
+	}
+	fd := sysCreate(dev.path(path[len(dev.prefix):]))
+	if fd < 0 {
+		return &fs.PathError{Op: "create", Path: path, Err: dev.errno(Errno(fd))}
+	}
+	var werr error
+	for done := 0; done < len(data); {
+		n := min(len(data)-done, writeChunk)
+		r := sysWrite(fd, data[done:done+n])
+		if r <= 0 {
+			if r == 0 {
+				r = -28 // no space
+			}
+			werr = &fs.PathError{Op: "write", Path: path, Err: Errno(r)}
+			break
+		}
+		done += r
+	}
+	if r := sysClose(fd); r < 0 && werr == nil {
+		werr = &fs.PathError{Op: "close", Path: path, Err: Errno(r)}
+	}
+	return werr
 }

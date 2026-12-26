@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -287,5 +288,55 @@ func TestStartedSeek(t *testing.T) {
 			}
 			break
 		}
+	}
+}
+
+func TestWriteFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "w.txt")
+	long := bytes.Repeat([]byte("0123456789"), 10000) // over writeChunk
+	if err := WriteFile("mass:"+path, long); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ReadFile("mass:" + path); err != nil || !bytes.Equal(got, long) {
+		t.Fatalf("read back: %d bytes, %v", len(got), err)
+	}
+	short := []byte("fb=24\n")
+	if err := WriteFile("mass:"+path, short); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(path); !bytes.Equal(got, short) {
+		t.Fatalf("not cut: %q", got[:min(len(got), 20)])
+	}
+	if err := WriteFile("mass:"+path, nil); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := os.Stat(path); st.Size() != 0 {
+		t.Fatalf("empty write: %d", st.Size())
+	}
+	for _, p := range []string{"host:" + path, "cdrom0:X.TXT"} {
+		if err := WriteFile(p, short); !errors.Is(err, ErrReadOnly) || Writable(p) {
+			t.Fatalf("%s: %v", p, err)
+		}
+	}
+	if !Writable("mass:RO/roclient.txt") {
+		t.Fatal("mass: not writable")
+	}
+	if err := WriteFile("foo:x", short); err == nil {
+		t.Fatal("unknown device")
+	}
+	HostWriteLimit = 3
+	err := WriteFile("mass:"+path, short)
+	HostWriteLimit = -1
+	if err == nil || !strings.Contains(err.Error(), "no space") {
+		t.Fatalf("full drive: %v", err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != "fb=" {
+		t.Fatalf("part written: %q", got)
+	}
+	HostWriteFail = -13
+	err = WriteFile("mass:"+path, short)
+	HostWriteFail = 0
+	if !errors.Is(err, Errno(-13)) {
+		t.Fatalf("create fail: %v", err)
 	}
 }

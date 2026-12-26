@@ -98,3 +98,30 @@ func massChecks(f *fio.File) {
 }
 
 func uintptrOf(b []byte) uintptr { return uintptr(unsafe.Pointer(&b[0])) }
+
+// massWrites: create, overwrite shorter (cut), an unaligned source, a
+// read-only device. It leaves mass:wtest.txt for the host to compare
+// (check-fiotest-mass).
+func massWrites() {
+	src := make([]byte, 40003)
+	for i := range src {
+		src[i] = byte(i*5 + 1)
+	}
+	t := time.Now()
+	err := fio.WriteFile("mass:sub/w.bin", src[3:])
+	check(err == nil, "write 40000 bytes")
+	debug.Printf("write 40000 bytes in %d ms: %v\n", time.Since(t).Milliseconds(), err)
+	got, err := fio.ReadFile("mass:sub/w.bin")
+	same := err == nil && len(got) == 40000
+	for i := 0; same && i < len(got); i++ {
+		same = got[i] == src[3+i]
+	}
+	check(same, "write read back")
+	check(fio.WriteFile("mass:sub/w.bin", src[:100]) == nil, "overwrite")
+	got, err = fio.ReadFile("mass:sub/w.bin")
+	check(err == nil && len(got) == 100 && got[99] == src[99], "overwrite cuts")
+	check(fio.WriteFile("mass:wtest.txt", []byte("fiotest write\nkey=value\n")) == nil, "write wtest.txt")
+	err = fio.WriteFile("host:w.bin", src[:10])
+	check(errors.Is(err, fio.ErrReadOnly), "host: read-only")
+	check(fio.Writable("mass:x") && !fio.Writable("cdrom0:x"), "writable devices")
+}

@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// The host backend maps host: onto the current directory, for tests of the
+// The host backend maps host: and mass: onto the current directory, for tests of the
 // pure Go side; there is no disc.
 
 var files = map[int]*os.File{}
@@ -25,7 +25,7 @@ func sysTicks() uint32 { return uint32(time.Since(t0).Nanoseconds() * 294912 / 1
 func sysInit() int { return 0 }
 
 func sysOpen(name string) int {
-	f, err := os.Open(strings.TrimPrefix(name, "host:"))
+	f, err := os.Open(strings.TrimPrefix(strings.TrimPrefix(name, "host:"), "mass:"))
 	if err != nil {
 		if os.IsNotExist(err) {
 			return -2
@@ -48,6 +48,48 @@ func sysDir(name string) int {
 		return -20
 	}
 	return 0
+}
+
+// sysCreate maps mass: onto the current directory too (WriteFile's
+// device).
+func sysCreate(name string) int {
+	name = strings.TrimPrefix(strings.TrimPrefix(name, "host:"), "mass:")
+	if HostWriteFail != 0 {
+		return HostWriteFail
+	}
+	f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return -2
+		}
+		return -5
+	}
+	next++
+	files[next] = f
+	return next
+}
+
+// HostWriteFail, when not 0, is the error the next creates return; with
+// HostWriteLimit >= 0 writes stop with no space after that many bytes.
+// Host builds only.
+var (
+	HostWriteFail  int
+	HostWriteLimit = -1
+)
+
+func sysWrite(fd int, p []byte) int {
+	if HostWriteLimit >= 0 {
+		if HostWriteLimit == 0 {
+			return 0
+		}
+		p = p[:min(len(p), HostWriteLimit)]
+		HostWriteLimit -= len(p)
+	}
+	n, err := files[fd].Write(p)
+	if err != nil {
+		return -5
+	}
+	return n
 }
 
 func sysClose(fd int) int {

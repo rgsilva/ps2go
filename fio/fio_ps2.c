@@ -27,6 +27,12 @@ int ps2go_fio_open(const char *path) { return fioOpen(path, FIO_O_RDONLY); }
 
 int ps2go_fio_close(int fd) { return fioClose(fd); }
 
+int ps2go_fio_create(const char *path) { return fioOpen(path, FIO_O_WRONLY | FIO_O_CREAT | FIO_O_TRUNC); }
+
+// fioWrite sends the unaligned head in the request and writes the cache
+// back for the rest.
+int ps2go_fio_write(int fd, const void *buf, int n) { return fioWrite(fd, buf, n); }
+
 // Opens and closes a directory: 0 when it is there, else the error.
 int ps2go_fio_dir(const char *path) {
 	int fd = fioDopen(path);
