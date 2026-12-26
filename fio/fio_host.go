@@ -31,6 +31,19 @@ func sysOpen(name string) int {
 	return next
 }
 
+func sysDir(name string) int {
+	st, err := os.Stat(strings.TrimPrefix(name, "host:"))
+	switch {
+	case os.IsNotExist(err):
+		return -2
+	case err != nil:
+		return -5
+	case !st.IsDir():
+		return -20
+	}
+	return 0
+}
+
 func sysClose(fd int) int {
 	if f := files[fd]; f != nil {
 		f.Close()

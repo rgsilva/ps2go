@@ -19,6 +19,16 @@ int ps2go_fio_open(const char *path) { return fioOpen(path, FIO_O_RDONLY); }
 
 int ps2go_fio_close(int fd) { return fioClose(fd); }
 
+// Opens and closes a directory: 0 when it is there, else the error.
+int ps2go_fio_dir(const char *path) {
+	int fd = fioDopen(path);
+	if (fd < 0) {
+		return fd;
+	}
+	fioDclose(fd);
+	return 0;
+}
+
 int ps2go_fio_read(int fd, void *buf, int n) { return fioRead(fd, buf, n); }
 
 // whence: 0 start, 1 current, 2 end (the same numbers as FIO_SEEK_*).

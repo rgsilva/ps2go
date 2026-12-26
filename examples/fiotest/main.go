@@ -2,7 +2,10 @@
 // into unaligned buffers (with guard bytes around them), the Seek/Read
 // interplay, errors, and that a file opened before an IOP reset is refused
 // while a new one works afterwards. The file is build/fiotest.dat (see the
-// Makefile), read from host: or, with a disc image, from cdrom0:.
+// Makefile), read from host: or, with a disc image, from cdrom0:. With the
+// file fiotest.mass next to the ELF (host:) it is read from a USB drive
+// (mass:, package usbmass; PCSX2's USB mass storage device), with checks
+// of started reads, two open files and name case.
 package main
 
 import (
@@ -78,6 +81,15 @@ func main() {
 		probe.Close()
 		dir = "cdrom0:"
 	}
+	mass := false
+	if probe, err := fio.Open("host:fiotest.mass"); err == nil {
+		probe.Close()
+		mass, dir = true, "mass:"
+		if !massUp() {
+			debug.Printf("FIOTEST FAIL usb\n")
+			return
+		}
+	}
 	path := dir + "fiotest.dat"
 	debug.Printf("fiotest on %s\n", path)
 
@@ -93,7 +105,7 @@ func main() {
 	offs := []int64{0, 1, 2, 3, 15, 16, 17, 63, 64, 65, 511, 512, 513, 2047, 2048, 2049, 4095, 4097, 65535, 65537, fileSize - 4097, fileSize - 65, fileSize - 17, fileSize - 1}
 	sizes := []int{1, 2, 3, 7, 15, 16, 17, 31, 63, 64, 65, 127, 129, 1000, 2047, 2048, 2049, 4000}
 	miss := []int{0, 1, 3, 4, 8, 13, 16, 31, 33, 63}
-	if dir == "cdrom0:" {
+	if dir != "host:" {
 		// Every disc read costs emulated seek time: a smaller grid.
 		offs = []int64{0, 1, 17, 2049, 65537, fileSize - 17}
 		sizes = []int{1, 15, 17, 65, 2049}
@@ -164,8 +176,15 @@ func main() {
 	_, err = fio.Open("usb9:x")
 	check(err != nil, "unknown device")
 
+	if mass {
+		massChecks(f)
+	}
+
 	// An IOP reset invalidates the file; a new Open binds again.
 	check(sifrpc.ResetAndPatchIOP() == nil, "second reset")
+	if mass {
+		check(massUp(), "usb after the second reset")
+	}
 	_, err = f.ReadAt(p, 0)
 	check(errors.Is(err, fio.ErrReset), "read after reset")
 	check(f.Close() == nil, "close after reset")

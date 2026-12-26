@@ -6,7 +6,7 @@ include ps2.mk
 BUILD = build
 SOURCES := $(shell find . \( -name '*.go' -o -name '*.c' -o -name '*.fnt' \) -not -path './$(BUILD)/*')
 
-.PHONY: all check check-padtest check-nettest check-netburst check-mctest check-audio irx run-smoke audiotest-data \
+.PHONY: all check check-fiotest-mass check-padtest check-nettest check-netburst check-mctest check-audio irx run-smoke audiotest-data \
 	video480p iso-video480p check-video480p
 .DELETE_ON_ERROR:
 
@@ -102,10 +102,24 @@ check-padtest: $(BUILD)/padtest.elf tests/padtest.steps
 	  grep -q "PADTEST analog $$rest" $$l && echo "check padtest: ok" \
 	  || { echo "check padtest: FAIL"; grep PADTEST $$l; exit 1; }
 
-check: $(BUILD)/smoke.elf $(BUILD)/fiotest.elf $(BUILD)/fiotest.dat $(BUILD)/fiotest.iso check-padtest check-mctest check-audio
+# fiotest on a USB drive: PCSX2's USB mass storage device on a 64 MB FAT32
+# image (mkfs.vfat, mtools) with fiotest.dat at the root and in sub/; the
+# marker fiotest.mass next to the ELF selects mass:.
+USB_IMAGE = $(BUILD)/mass/usb.img
+PS2TEST_USB = --ini USB1.Type=Msd --ini USB1.Msd_ImagePathMsd=$(abspath $(USB_IMAGE))
+$(USB_IMAGE): $(BUILD)/fiotest.dat
+	@mkdir -p $(dir $@)
+	$(Q)rm -f $@.new && truncate -s 64M $@.new && mkfs.vfat -F 32 -n FIOTEST $@.new > /dev/null && \
+	  mmd -i $@.new ::sub && mcopy -i $@.new $< ::fiotest.dat && mcopy -i $@.new $< ::sub/fiotest.dat && mv $@.new $@
+
+check-fiotest-mass: $(BUILD)/fiotest.elf $(USB_IMAGE)
+	$(Q)ln -f $< $(BUILD)/mass/fiotest.elf && touch $(BUILD)/mass/fiotest.mass
+	$(PS2TEST) --until 'FIOTEST PASS' --timeout 60 $(PS2TEST_USB) $(BUILD)/mass/fiotest.elf
+
+check: $(BUILD)/smoke.elf $(BUILD)/fiotest.elf $(BUILD)/fiotest.dat $(BUILD)/fiotest.iso check-padtest check-mctest check-audio check-fiotest-mass
 	# Host tests under a memory and time cap: a leaking test fails the check
 	# instead of taking the machine down.
-	ulimit -v 4000000 && go test -timeout 120s ./tls13 ./fio ./audio/... ./fonts
+	ulimit -v 4000000 && go test -timeout 120s ./tls13 ./fio ./bootpath ./audio/... ./fonts
 	python3 -I tools/mkiso_test.py
 	$(PS2TEST) --until 'Smoke start' --timeout 30 $<
 	$(PS2TEST) --until 'FIOTEST PASS' --timeout 60 $(BUILD)/fiotest.elf

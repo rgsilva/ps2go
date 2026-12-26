@@ -6,6 +6,7 @@ package fio
 int ps2go_fio_init(void);
 int ps2go_fio_open(const char *path);
 int ps2go_fio_close(int fd);
+int ps2go_fio_dir(const char *path);
 int ps2go_fio_read(int fd, void *buf, int n);
 int ps2go_fio_seek(int fd, int off, int whence);
 int ps2go_fio_read_start(int fd, void *buf, int n);
@@ -28,6 +29,12 @@ func sysOpen(name string) int {
 	b := make([]byte, len(name)+1)
 	copy(b, name)
 	return int(C.ps2go_fio_open((*C.char)(unsafe.Pointer(&b[0]))))
+}
+
+func sysDir(name string) int {
+	b := make([]byte, len(name)+1)
+	copy(b, name)
+	return int(C.ps2go_fio_dir((*C.char)(unsafe.Pointer(&b[0]))))
 }
 
 func sysClose(fd int) int { return int(C.ps2go_fio_close(C.int(fd))) }

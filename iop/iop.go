@@ -55,4 +55,25 @@ var (
 	//go:align 16
 	//go:embed sdrdrv.irx
 	Sdrdrv []byte
+
+	// USB mass storage (package usbmass), in load order: the extended I/O
+	// manager (it hooks the ROM's ioman, so the legacy file service sees
+	// the new device), the block device manager, its FAT file system
+	// ("mass:"), the USB host driver and the USB mass storage block driver.
+
+	//go:align 16
+	//go:embed iomanX.irx
+	IomanX []byte
+	//go:align 16
+	//go:embed bdm.irx
+	Bdm []byte
+	//go:align 16
+	//go:embed bdmfs_fatfs.irx
+	BdmfsFatfs []byte
+	//go:align 16
+	//go:embed usbd.irx
+	Usbd []byte
+	//go:align 16
+	//go:embed usbmass_bd.irx
+	UsbmassBd []byte
 )

@@ -1,11 +1,12 @@
 // Package fio reads files from the console's devices through the IOP's
 // file service (ps2sdk fileio, FIO RPC): host: (PCSX2's host filesystem,
-// ps2link) and cdrom0: (the disc). Read-only.
+// ps2link), cdrom0: (the disc) and mass: (a USB drive, once package usbmass
+// has loaded its modules). Read-only.
 //
 // A path is "<device>:<name>". For cdrom0: slashes become backslashes, the
 // name is upper-cased and ";1" is appended when there is no version, so
-// "cdrom0:data/map.bin" opens "\DATA\MAP.BIN;1". Another device (mass:) is
-// one more entry in devices.
+// "cdrom0:data/map.bin" opens "\DATA\MAP.BIN;1". On mass: (FAT) names do
+// not depend on case.
 //
 // Reads go straight into the caller's slice: the IOP moves the 64-byte
 // aligned middle by DMA and the library copies the unaligned head and tail.
@@ -33,18 +34,40 @@ var ErrBusy = errors.New("fio: file service busy")
 // maxChunk is the largest transfer of one RPC.
 const maxChunk = 1 << 20
 
-// A device maps a path prefix to the name the IOP's ioman wants. missing is
-// what its open returns for a file that is not there (PCSX2's host: says
-// I/O error, the disc driver says -1); Open reports it as a missing file.
+// A device maps a path prefix to the name the IOP's ioman wants. errno
+// turns its own error codes into the common ones: a file that is not there
+// (PCSX2's host: says I/O error, the disc driver says -1, the FAT driver
+// gives FatFs's FR_NO_FILE and FR_NO_PATH) becomes -2, a drive that is
+// not mounted (FR_NOT_ENABLED) -19.
 type device struct {
-	prefix  string
-	path    func(name string) string
-	missing Errno
+	prefix string
+	path   func(name string) string
+	errno  func(Errno) Errno
 }
 
 var devices = []device{
-	{"host:", func(n string) string { return "host:" + n }, -5},
-	{"cdrom0:", cdromPath, -1},
+	{"host:", func(n string) string { return "host:" + n }, missing(-5)},
+	{"cdrom0:", cdromPath, missing(-1)},
+	{"mass:", func(n string) string { return "mass:" + n }, massErrno},
+}
+
+func missing(code Errno) func(Errno) Errno {
+	return func(e Errno) Errno {
+		if e == code {
+			return errNotFound
+		}
+		return e
+	}
+}
+
+func massErrno(e Errno) Errno {
+	switch e {
+	case -4, -5:
+		return errNotFound
+	case -12:
+		return errNoDevice
+	}
+	return e
 }
 
 func cdromPath(name string) string {
@@ -86,11 +109,14 @@ func (e Errno) Error() string {
 	return "IOP error " + itoa(int(e))
 }
 
-const errNotFound Errno = -2
+const (
+	errNotFound Errno = -2
+	errNoDevice Errno = -19
+)
 
 // Is reports whether e means a missing file or device.
 func (e Errno) Is(target error) bool {
-	return (e == errNotFound || e == -19) && target == fs.ErrNotExist
+	return (e == errNotFound || e == errNoDevice) && target == fs.ErrNotExist
 }
 
 func itoa(n int) string {
@@ -184,10 +210,7 @@ func Open(path string) (*File, error) {
 	}
 	fd := sysOpen(dev.path(path[len(dev.prefix):]))
 	if fd < 0 {
-		if Errno(fd) == dev.missing {
-			fd = int(errNotFound)
-		}
-		return nil, &fs.PathError{Op: "open", Path: path, Err: Errno(fd)}
+		return nil, &fs.PathError{Op: "open", Path: path, Err: dev.errno(Errno(fd))}
 	}
 	size := sysSeek(fd, 0, io.SeekEnd)
 	if size < 0 {
@@ -199,6 +222,24 @@ func Open(path string) (*File, error) {
 		return nil, &fs.PathError{Op: "seek", Path: path, Err: Errno(r)}
 	}
 	return &File{fd: fd, gen: bound, path: path, size: int64(size)}, nil
+}
+
+// Dir reports nil when the named directory is there.
+func Dir(path string) error {
+	dev := findDevice(path)
+	if dev == nil {
+		return &fs.PathError{Op: "opendir", Path: path, Err: errors.New("unknown device")}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	settle()
+	if err := bind(); err != nil {
+		return err
+	}
+	if r := sysDir(dev.path(path[len(dev.prefix):])); r < 0 {
+		return &fs.PathError{Op: "opendir", Path: path, Err: dev.errno(Errno(r))}
+	}
+	return nil
 }
 
 // ReadFile reads the whole named file.
