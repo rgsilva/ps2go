@@ -66,7 +66,8 @@ var (
 	//go:embed bdmfs_fatfs.irx
 	BdmfsFatfs []byte
 	//go:align 16
-	//go:embed usbd.irx
+	// usbd with hub fixes: ps2sdk b12f8af + usbd-hub.patch (stock usbd finds nothing behind a hub).
+	//go:embed usbd-hub.irx
 	Usbd []byte
 	//go:align 16
 	//go:embed usbmass_bd.irx
