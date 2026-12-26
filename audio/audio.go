@@ -28,6 +28,7 @@ var (
 	ErrNoSpace = errors.New("audio: no room in SPU RAM")
 	ErrFormat  = errors.New("audio: bad sound file")
 	ErrRate    = errors.New("audio: sample rate differs from the output rate")
+	ErrDMA     = errors.New("audio: the SPU2 DMA did not end")
 )
 
 // Config for Init.
@@ -35,6 +36,21 @@ type Config struct {
 	Rate           int // music output rate: 11025, 22050 (default), 32000, 44100 or 48000
 	BufferMS       int // PCM ring fill the music keeps ahead of the output (default 400)
 	FeederPriority int // EE priority of the feeder thread; 0 (the default) is above the main thread, which runs at 1
+	// Console diagnostics: LibsdPath loads libsd from a path (rom0:LIBSD)
+	// instead of the ELF's; NoFeeder starts no feeder thread (no music).
+	LibsdPath string
+	NoFeeder  bool
+}
+
+// Trace, when set, is called before (done false) and after (done true,
+// code 0 or negative) each step of Init and of an upload that waits:
+// module loads (code: module id), RPC binds, audsrv calls, the SPU2 DMA.
+var Trace func(step string, done bool, code int)
+
+func trace(step string, done bool, code int) {
+	if Trace != nil {
+		Trace(step, done, code)
+	}
 }
 
 // SPU RAM left for samples.
@@ -95,12 +111,22 @@ func boot() error {
 		return errors.New("audio: sdrdrv failed: " + itoa(r))
 	}
 	bootGen = sysGeneration()
-	if err := musicBoot(); err != nil {
+	trace("feeder thread start", false, 0)
+	err := musicBoot()
+	trace("feeder thread start", true, errCode(err))
+	if err != nil {
 		return err
 	}
 	cacheReboot()
 	applyBVOL(true)
 	return nil
+}
+
+func errCode(err error) int {
+	if err != nil {
+		return -1
+	}
+	return 0
 }
 
 // ensure re-boots audsrv after an IOP reset.
