@@ -1,8 +1,9 @@
 //go:build ps2
 
-// audio on the ps2sdk audsrv IOP module (music stream) and sdrdrv (effect
-// samples). Every call is a SIF RPC to audsrv (id 0x870884e) or sdrdrv
-// through clients of our own; the EE library libaudsrv is not used. The feeder thread (C only) moves PCM from a ring written by Go to
+// audio on the ps2sdk audsrv IOP module alone: the music stream and the
+// effect samples. Every call is a SIF RPC to audsrv (id 0x870884e) through
+// clients of our own; the EE library libaudsrv is not used. The feeder
+// thread (C only) moves PCM from a ring written by Go to
 // audsrv's ring buffer, so music keeps playing while the frame loop is
 // busy.
 #define _EE
@@ -272,60 +273,82 @@ int ps2go_aud_set_volume(int v) {
 	return rpc_call(&rpc_main, A_SET_VOLUME, 4, 4);
 }
 
-// SPU RAM is written and voices are started through sdrdrv, the ps2sdk's
-// RPC server for libsd (id 0x80000701): samples go to addresses the Go
-// cache chooses, audsrv's sample list is not used.
-#define SDR_DEV 0x80000701
-#define R_SD_VOICE_TRANS 0x80D0
-#define R_SD_VOICE_TRANS_STATUS 0x80F0
-#define R_SD_PROC_BATCH2 0x81C0
+// Effect samples go through audsrv's own sample list: AUDSRV_LOAD_ADPCM
+// moves a blob (16-byte header, ADPCM) from IOP memory to SPU RAM at the
+// end of the list's last sample, AUDSRV_FREE_ADPCM takes one off the list,
+// AUDSRV_PLAY_ADPCM starts one on a voice of core 1. The Go cache keeps a
+// copy of the list, so it knows each address.
+#define A_LOAD_ADPCM 0x17
+#define A_PLAY_ADPCM 0x18
+#define A_FREE_ADPCM 0x1c
 
-static rpc_t rpc_sdr;
-static void *spu_stage;
-static int spu_stage_size;
+// Loads run on a client of their own: AUDSRV_LOAD_ADPCM waits on the IOP
+// for the SPU2 DMA (about 1 ms per 32 KB) and the call waits for it, as
+// libaudsrv's does.
+static rpc_t rpc_load;
+static int load_res;
+static void *stage, *stage_big, *stage_cur;
+static int stage_size, stage_big_size;
 
-static int sdr_bind(void) {
-	memset(&rpc_sdr.cd, 0, sizeof(rpc_sdr.cd));
-	rpc_sdr.bound = 0;
-	for (int i = 0; i < 400; i++) {
-		if (SifBindRpc(&rpc_sdr.cd, SDR_DEV, 0) < 0) {
-			return -1;
-		}
-		if (rpc_sdr.cd.server != 0) {
-			rpc_sdr.bound = 1;
-			return 0;
-		}
-		DelayThread(5000);
-	}
-	return -2;
+// Binds the load client and takes the IOP staging buffer (size bytes, a
+// multiple of 64). After an IOP reset the old buffers are gone with the
+// heap.
+int ps2go_spu_bind(void) {
+	load_res = 0;
+	return rpc_bind(&rpc_load) < 0 ? -30 : 0;
 }
 
-// Binds sdrdrv; then ps2go_spu_stage takes the IOP staging buffer (size
-// bytes, a multiple of 64) for uploads. After an IOP reset the old buffer
-// is gone with the heap.
-int ps2go_spu_bind(void) { return sdr_bind() < 0 ? -30 : 0; }
-
 int ps2go_spu_stage(int size) {
-	spu_stage = SifAllocIopHeap(size);
-	if (spu_stage == 0) {
+	stage = SifAllocIopHeap(size);
+	stage_big = 0;
+	if (stage == 0) {
+		stage_cur = 0;
 		return -31;
 	}
-	spu_stage_size = size;
+	stage_size = size;
+	stage_cur = stage;
 	return 0;
 }
 
-// Copies size bytes (a multiple of 16, at most the staging size) from EE
-// memory to the staging buffer (SIF DMA, waited for), then
-// ps2go_spu_dma starts the SPU2 DMA to spu_addr on channel 0. libsd moves
-// whole 64-byte blocks. Nothing waits for the SPU2 DMA
-// (ps2go_spu_trans_done).
-int ps2go_spu_copy(const void *data, int size) {
-	if (spu_stage == 0 || size <= 0 || size > spu_stage_size) {
+// Uses a buffer of size bytes for the next upload: the staging buffer, or
+// a buffer of its own taken from the IOP heap for a larger blob (given
+// back by ps2go_stage_release).
+int ps2go_stage_take(int size) {
+	if (stage == 0) {
+		return -31;
+	}
+	if (size <= stage_size) {
+		stage_cur = stage;
+		return 0;
+	}
+	stage_big = SifAllocIopHeap(size);
+	if (stage_big == 0) {
+		stage_cur = stage;
+		return -36;
+	}
+	stage_big_size = size;
+	stage_cur = stage_big;
+	return 0;
+}
+
+void ps2go_stage_release(void) {
+	if (stage_big != 0) {
+		SifFreeIopHeap(stage_big);
+		stage_big = 0;
+	}
+	stage_cur = stage;
+}
+
+// Copies size bytes (16-byte aligned, a multiple of 16) from EE memory to
+// the upload buffer at off (SIF DMA, waited for).
+int ps2go_stage_copy(const void *data, int size, int off) {
+	int lim = stage_cur == stage_big && stage_big != 0 ? stage_big_size : stage_size;
+	if (stage_cur == 0 || size <= 0 || off < 0 || off + size > lim) {
 		return -32;
 	}
 	SifDmaTransfer_t d;
 	d.src = (void *)data;
-	d.dest = spu_stage;
+	d.dest = (char *)stage_cur + off;
 	d.size = size;
 	d.attr = 0;
 	int t, tries = 0;
@@ -343,53 +366,54 @@ int ps2go_spu_copy(const void *data, int size) {
 	return 0;
 }
 
-int ps2go_spu_dma(int size, int spu_addr) {
-	unsigned int *b = rpc_sdr.buf;
-	memset(b, 0, 24);
-	((uint16_t *)b)[2] = 0;          // channel 0
-	((uint16_t *)b)[4] = 0;          // SD_TRANS_WRITE | SD_TRANS_MODE_DMA
-	b[3] = (unsigned int)spu_stage;  // IOP address
-	b[4] = (unsigned int)spu_addr;
-	b[5] = (unsigned int)size;
-	int r = rpc_call(&rpc_sdr, R_SD_VOICE_TRANS, 24, 4);
-	return r < 0 ? -34 : 0;
+// AUDSRV_LOAD_ADPCM of the size-byte blob in the upload buffer under id.
+// ps2go_adpcm_load_poll returns its result: 1 when it ended well, a
+// negative code when audsrv refused it (-4: no room in SPU RAM).
+int ps2go_adpcm_load_start(int size, int id) {
+	if (stage_cur == 0) {
+		return -37;
+	}
+	rpc_load.buf[0] = (unsigned int)stage_cur;
+	rpc_load.buf[1] = size;
+	rpc_load.buf[2] = id;
+	int r = rpc_call(&rpc_load, A_LOAD_ADPCM, 12, 16);
+	if (r <= -1000) {
+		return -38;
+	}
+	load_res = r == 0 ? 1 : (r < 0 ? r : -r);
+	return 0;
 }
 
-// 1 when the last ps2go_spu_trans is in SPU RAM, 0 while it moves.
-int ps2go_spu_trans_done(void) {
-	unsigned int *b = rpc_sdr.buf;
-	memset(b, 0, 12);
-	((uint16_t *)b)[2] = 0; // channel 0
-	((uint16_t *)b)[4] = 0; // do not wait
-	return rpc_call(&rpc_sdr, R_SD_VOICE_TRANS_STATUS, 12, 4);
+int ps2go_adpcm_load_poll(void) { return load_res; }
+
+int ps2go_adpcm_free(int id) {
+	rpc_main.buf[0] = id;
+	return rpc_call(&rpc_main, A_FREE_ADPCM, 4, 4);
 }
 
-// Starts the sample at spu_addr on core 1 voice ch: volumes, pitch, start
-// address and key on in one libsd batch.
-int ps2go_spu_play(int ch, int spu_addr, int pitch, int l, int r) {
-	unsigned int *b = rpc_sdr.buf;
-	uint16_t *h = (uint16_t *)b;
-	int v = 1 | (ch << 1); // SD_CORE_1 | voice
-	memset(b, 0, 48);
-	h[1] = 5;
-	h[4] = 1; h[5] = v | (0x00 << 8); b[3] = l;              // SETPARAM VOLL
-	h[8] = 1; h[9] = v | (0x01 << 8); b[5] = r;              // SETPARAM VOLR
-	h[12] = 1; h[13] = v | (0x02 << 8); b[7] = pitch;        // SETPARAM PITCH
-	h[16] = 3; h[17] = v | (0x20 << 8); b[9] = spu_addr;     // SETADDR SSA
-	h[20] = 2; h[21] = 1 | (0x15 << 8); b[11] = 1u << ch;    // SETSWITCH KON
-	return rpc_call(&rpc_sdr, R_SD_PROC_BATCH2, 48, 4);
-}
-
-// Sets the volumes of core 1 voice ch (Stop sets 0 and 0).
+// Sets the volumes of core 1 voice ch (0..0x3fff each).
 int ps2go_aud_voice_vol(int ch, int l, int r) {
-	unsigned int *b = rpc_sdr.buf;
-	uint16_t *h = (uint16_t *)b;
-	int v = 1 | (ch << 1);
-	memset(b, 0, 24);
-	h[1] = 2;
-	h[4] = 1; h[5] = v | (0x00 << 8); b[3] = l; // SETPARAM VOLL
-	h[8] = 1; h[9] = v | (0x01 << 8); b[5] = r; // SETPARAM VOLR
-	return rpc_call(&rpc_sdr, R_SD_PROC_BATCH2, 24, 4);
+	rpc_main.buf[0] = ch;
+	rpc_main.buf[1] = l;
+	rpc_main.buf[2] = r;
+	return rpc_call(&rpc_main, A_SET_ADPCM_VOL, 12, 4);
+}
+
+// Starts sample id on core 1 voice ch at volumes l and r: the voice's
+// volumes first, then the key on. Returns ch, or a negative code (-7: the
+// voice still plays).
+int ps2go_adpcm_play(int ch, int id, int l, int r) {
+	int v = ps2go_aud_voice_vol(ch, l, r);
+	if (v != 0) {
+		return v < 0 ? v : -v;
+	}
+	rpc_main.buf[0] = ch;
+	rpc_main.buf[1] = id;
+	int got = rpc_call(&rpc_main, A_PLAY_ADPCM, 8, 4);
+	if (got == ch) {
+		return ch;
+	}
+	return got < 0 ? got : -5;
 }
 
 // Priorities of the calling thread and of the feeder (diagnostics).

@@ -50,11 +50,6 @@ var (
 	//go:align 16
 	//go:embed audsrv.irx
 	Audsrv []byte
-	// libsd's RPC server: uploads to chosen SPU RAM addresses and voice
-	// starts for the effect cache.
-	//go:align 16
-	//go:embed sdrdrv.irx
-	Sdrdrv []byte
 
 	// USB mass storage (package usbmass), in load order: the extended I/O
 	// manager (it hooks the ROM's ioman, so the legacy file service sees

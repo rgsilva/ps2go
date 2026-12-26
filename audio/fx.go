@@ -1,7 +1,6 @@
 package audio
 
 import (
-	"encoding/binary"
 	"errors"
 	"math"
 	"unsafe"
@@ -25,19 +24,26 @@ type Voice struct {
 // Valid reports whether the sound was started.
 func (v Voice) Valid() bool { return v.serial != 0 }
 
-// LoadChunk is the most bytes one load step reads from the disc and moves to
-// SPU RAM; the size of the cache's read buffer and of the IOP staging buffer.
+// LoadChunk is the most bytes one load step reads from the disc and copies
+// to the IOP; the size of the cache's read buffer.
 const LoadChunk = 32 << 10
 
 const (
-	spuAlign = 64     // libsd moves 64-byte blocks: samples hold whole blocks
-	lateUS   = 150000 // a play waiting for its upload is dropped after this
-	loadQ    = 32     // upload requests waiting
-	lateN    = 8      // plays waiting for their upload
-	syncSpin = 2000000
-	// transLimitUS bounds an upload that waits (start, then the end of the
-	// SPU2 DMA: 32 KB take about 1 ms).
-	transLimitUS = 1000000
+	spuAlign  = 16       // ADPCM blocks: audsrv puts a sample right after the one before
+	stageSize = 64 << 10 // IOP staging buffer; a larger blob gets an IOP buffer of its own
+	lateUS    = 150000   // a play waiting for its upload is dropped after this
+	loadQ     = 32       // upload requests waiting
+	lateN     = 8        // plays waiting for their upload
+	syncSpin  = 2000000
+	// loadLimitUS bounds a load that waits for audsrv (the SPU2 DMA of
+	// 230 KB takes a few ms).
+	loadLimitUS = 1000000
+	// A staged upload that finds no room waits stealUS for the samples
+	// that play to end, then silences their voices; it is dropped after
+	// roomWaitUS (room held by pinned samples).
+	stealUS    = 100000
+	roomWaitUS = 2000000
+	flushStep  = 32 // samples given back to audsrv per Collect after a flush
 )
 
 type entry struct {
@@ -45,14 +51,16 @@ type entry struct {
 	name    string
 	bank    *Bank
 	idx     int
-	raw     []byte
-	size    int // ADPCM bytes (the blob without its header)
-	pitch   int
+	raw     []byte // AddBlob: the blob, padded to whole ADPCM blocks
+	size    int    // ADPCM bytes (the blob without its header)
 	durUS   int64
-	res     bool // in SPU RAM, playable
-	loading bool // holds SPU RAM while its upload runs
-	pinned  bool // never evicted
-	ever    bool // was in SPU RAM before (caches without a bank)
+	res     bool   // in SPU RAM, playable
+	loading bool   // its upload runs
+	held    bool   // in audsrv's list (c.at)
+	doomed  bool   // flushed: still in audsrv's list, given back in steps
+	pinned  bool   // never evicted
+	ever    bool   // was in SPU RAM before (caches without a bank)
+	aid     uint32 // its id in audsrv's list
 	addr    int
 	lastUse uint64
 	busyEnd int64
@@ -73,43 +81,54 @@ type latePlay struct {
 	until    int64
 }
 
-// loader is the upload in progress and the requests after it.
+// loader is the upload in progress and the requests after it. An upload
+// reads its blob into buf in chunks, copies each to the IOP buffer, then
+// asks audsrv to load it once room is made.
 type loader struct {
-	buf   []byte // LoadChunk bytes on a 64-byte boundary
-	q     [loadQ]SoundID
-	nq    int
-	late  [lateN]latePlay
-	done  [lateN]latePlay // late plays made, for TakeLate
-	nDone int
-	on    bool
-	ent   int
-	id    SoundID
-	rf    *fio.File // file of the read in flight
-	off   int64     // the sound's ADPCM data in its bank
-	read  int       // data bytes read (or taken from a raw blob)
-	sent  int       // data bytes in SPU RAM
-	rOn   bool      // a disc read into buf is in flight
-	rN    int
-	orph  bool // the read in flight belongs to a dropped upload
-	have  int  // bytes in buf waiting for the IOP copy
-	at    int  // their offset in the sound
-	tOn   bool // an SPU2 DMA is in flight
-	tN    int
-	frame int64 // Update count at the last DMA start
+	buf    []byte // LoadChunk bytes on a 64-byte boundary
+	q      [loadQ]SoundID
+	nq     int
+	late   [lateN]latePlay
+	done   [lateN]latePlay // late plays made, for TakeLate
+	nDone  int
+	on     bool
+	ent    int
+	id     SoundID
+	rf     *fio.File // file of the read in flight
+	off    int64     // the sound's blob (header included) in its bank
+	total  int       // blob bytes to move
+	read   int       // bytes read (or taken from a raw blob)
+	staged int       // bytes in the IOP buffer
+	rOn    bool      // a disc read into buf is in flight
+	rN     int
+	orph   bool // the read in flight belongs to a dropped upload
+	have   int  // bytes in buf waiting for the IOP copy
+	at     int  // their offset in the blob
+	lOn    bool // audsrv's load runs
+	waitOn bool // the staged upload waits for room since waitAt
+	waitAt int64
 }
 
-// A Cache holds effect samples in SPU RAM under a byte budget. A sound is
-// registered once (no upload) and uploaded when first wanted. The cache
-// places each sample itself (first the smallest free gap that fits, else the
-// run of neighbouring samples whose newest use is the oldest, evicting only
-// that run); playing, uploading and pinned samples are never evicted.
+// A Cache holds effect samples in SPU RAM under a byte budget, through
+// audsrv's sample list. A sound is registered once (no upload) and uploaded
+// when first wanted.
+//
+// audsrv puts each sample right after the last one in its list, and the
+// room of a sample taken off the list comes back only once no sample after
+// it is left. So the cache fills SPU RAM from the bottom up; when a sample
+// does not fit, it flushes: every sample from the top down to the first
+// one that plays, uploads or is pinned leaves SPU RAM at once (counted as
+// evictions; they are uploaded again when next played). Samples that play
+// are never overwritten while they are heard: an upload that finds no room
+// waits 100 ms for them to end, then silences them (counted as stolen).
+// Only an upload a play waits for (or Preload) flushes: one from Request
+// or Prefetch that finds no room is dropped (counted as lost).
 //
 // Play never waits for the disc: a sound not in SPU RAM is queued for
 // upload and played when the upload ends within 150 ms (counted as late),
 // else not at all (counted as skipped). Uploads run in steps: Collect once a
-// frame (at most one SPU2 DMA of LoadChunk bytes started per Update) and
-// StartRead when the file service may read. Preload, Pin and PreloadMany
-// upload at once and wait (for boot).
+// frame and StartRead when the file service may read. Preload, Pin and
+// PreloadMany upload at once and wait (for boot).
 //
 // Use one Cache per program. Sounds that loop are refused (Register,
 // RegisterIndex and AddBlob return NoSound; a bank cache never plays one):
@@ -117,12 +136,16 @@ type loader struct {
 type Cache struct {
 	base, end int // SPU RAM the cache manages
 	ents      []entry
-	at        []int32 // entries holding SPU RAM, by address
+	at        []int32 // entries in audsrv's list, in its order (by address)
 	live      int
+	doomedN   int
+	aid       uint32
 	tick      uint64
 	serial    uint32
 	voices    [24]voiceState
 	evict     int
+	flushes   int
+	stolen    int
 	dropped   int
 	loads     int
 	reloads   int
@@ -225,10 +248,8 @@ func (c *Cache) take(id SoundID) int {
 		c.slotOf[c.ents[s].sid] = -1
 	}
 	be := c.bank.ix.Entry(int(id))
-	e := &c.ents[s]
-	e.sid, e.bank, e.idx, e.size = id, c.bank, int(id), int(be.Size)-snd.BlobHeader
-	e.pitch, e.durUS = int(snd.Pitch(int(be.Rate))), int64(be.Frames)*1000000/int64(be.Rate)+8000
-	e.res, e.loading, e.pinned, e.addr, e.lastUse, e.busyEnd = false, false, false, 0, 0, 0
+	c.ents[s] = entry{sid: id, bank: c.bank, idx: int(id), size: int(be.Size) - snd.BlobHeader,
+		durUS: int64(be.Frames)*1000000/int64(be.Rate) + 8000}
 	c.slotOf[id] = int16(s)
 	return s
 }
@@ -240,7 +261,7 @@ func (c *Cache) victim() int {
 	best := -1
 	for i := range c.ents {
 		e := &c.ents[i]
-		if !e.res && !e.loading && (best < 0 || e.lastUse < c.ents[best].lastUse) {
+		if !e.res && !e.loading && !e.held && (best < 0 || e.lastUse < c.ents[best].lastUse) {
 			best = i
 		}
 	}
@@ -271,14 +292,16 @@ func cacheReboot() {
 	}
 }
 
-// reset forgets what is in SPU RAM (after audsrv started again). A read in
-// flight finishes into the buffer and is thrown away.
+// reset forgets what is in SPU RAM (after audsrv started again with an
+// empty list). A read in flight finishes into the buffer and is thrown
+// away.
 func (c *Cache) reset() {
 	for i := range c.ents {
-		c.ents[i].res, c.ents[i].loading, c.ents[i].busyEnd = false, false, 0
+		e := &c.ents[i]
+		e.res, e.loading, e.held, e.doomed, e.busyEnd = false, false, false, false, 0
 	}
 	c.at = c.at[:0]
-	c.live = 0
+	c.live, c.doomedN = 0, 0
 	for i := range c.voices {
 		c.voices[i] = voiceState{}
 	}
@@ -286,22 +309,17 @@ func (c *Cache) reset() {
 	if l.rOn {
 		l.orph = true
 	}
-	l.on, l.tOn, l.have = false, false, 0
+	l.on, l.lOn, l.waitOn, l.have = false, false, false, 0
 }
 
+// top is the address audsrv gives the next sample: the end of the last one
+// in its list.
 func (c *Cache) top() int {
 	if n := len(c.at); n > 0 {
 		e := &c.ents[c.at[n-1]]
-		return e.addr + span(e.size) - c.base
+		return e.addr + span(e.size)
 	}
-	return 0
-}
-
-func blobPitch(blob []byte) int {
-	if len(blob) < snd.BlobHeader {
-		return 0
-	}
-	return int(binary.LittleEndian.Uint32(blob[8:]))
+	return c.base
 }
 
 // Register adds the sound called name from bank (no upload). It returns
@@ -347,10 +365,10 @@ func (c *Cache) AddBlob(name string, blob []byte, rate, frames int) SoundID {
 	if c.full() || c.slotOf != nil || len(blob) <= snd.BlobHeader || blobLoops(blob[snd.BlobHeader:]) {
 		return NoSound
 	}
-	raw := alignedBuf(len(blob))
+	size := len(blob) - snd.BlobHeader
+	raw := alignedBuf(snd.BlobHeader + span(size))
 	copy(raw, blob)
-	c.ents = append(c.ents, entry{name: name, raw: raw, size: len(blob) - snd.BlobHeader, pitch: blobPitch(blob),
-		durUS: int64(frames)*1000000/int64(rate) + 8000})
+	c.ents = append(c.ents, entry{name: name, raw: raw, size: size, durUS: int64(frames)*1000000/int64(rate) + 8000})
 	return SoundID(len(c.ents) - 1)
 }
 
@@ -370,7 +388,7 @@ func (c *Cache) RegisterIndex(b *Bank, i int) SoundID {
 		return NoSound
 	}
 	e := b.ix.Entry(i)
-	c.ents = append(c.ents, entry{bank: b, idx: i, size: int(e.Size) - snd.BlobHeader, pitch: int(snd.Pitch(int(e.Rate))),
+	c.ents = append(c.ents, entry{bank: b, idx: i, size: int(e.Size) - snd.BlobHeader,
 		durUS: int64(e.Frames)*1000000/int64(e.Rate) + 8000})
 	return SoundID(len(c.ents) - 1)
 }
@@ -404,88 +422,113 @@ func (c *Cache) Resident(id SoundID) bool {
 	return s >= 0 && c.ents[s].res
 }
 
-// ---- SPU RAM placement ----
+// ---- SPU RAM: a copy of audsrv's list ----
 
-// place returns where need bytes go, evicting what it must, or -1. Without
-// eviction it takes the smallest gap that fits; else the run of evictable
-// neighbours (with the gaps around them) whose newest use is the oldest,
-// fewer evicted bytes breaking a tie.
-func (c *Cache) place(need int, now int64) int {
-	n := len(c.at)
-	bi, bj, bStart := -1, -1, 0
-	var bNew uint64
-	bEv, bGap := 0, 0
-	for i := 0; i <= n; i++ {
-		start := c.base
-		if i > 0 {
-			p := &c.ents[c.at[i-1]]
-			start = p.addr + span(p.size)
-		}
-		var newest uint64
-		ev, j, lim := 0, i, 0
-		for {
-			lim = c.end
-			if j < n {
-				lim = c.ents[c.at[j]].addr
-			}
-			if lim-start >= need {
-				break
-			}
-			if j == n || !c.evictable(&c.ents[c.at[j]], now) {
-				j = -1
-				break
-			}
-			e := &c.ents[c.at[j]]
-			newest = max(newest, e.lastUse)
-			ev += span(e.size)
-			j++
-		}
-		if j < 0 {
-			continue
-		}
-		gap := lim - start
-		better := bi < 0
-		switch {
-		case better:
-		case ev == 0 && bEv == 0:
-			better = gap < bGap
-		case ev == 0 || bEv == 0:
-			better = ev == 0
-		default:
-			better = newest < bNew || newest == bNew && ev < bEv
-		}
-		if better {
-			bi, bj, bStart, bNew, bEv, bGap = i, j, start, newest, ev, gap
+// place returns where need bytes go (the top of the list), flushing what it
+// must, or -1. A flush marks every sample from the top down to the first
+// one that may not go as gone and gives them back to audsrv from the top
+// (flushStep a call); until the last of them is given back nothing is
+// placed.
+func (c *Cache) place(need int, now int64, mayFlush bool) int {
+	if c.doomedN > 0 {
+		c.freeDoomed(flushStep)
+		if c.doomedN > 0 {
+			return -1
 		}
 	}
-	if bi < 0 {
+	if t := c.top(); t+need <= c.end || !mayFlush {
+		if t+need <= c.end {
+			return t
+		}
 		return -1
 	}
-	for k := bi; k < bj; k++ {
-		c.drop(int(c.at[bi]))
-		c.evict++
-	}
-	return bStart
-}
-
-// hold gives entry s the SPU RAM at addr for its upload.
-func (c *Cache) hold(s, addr int) {
-	e := &c.ents[s]
-	e.addr, e.loading, e.res = addr, true, false
 	k := len(c.at)
-	for k > 0 && c.ents[c.at[k-1]].addr > addr {
+	for k > 0 && c.evictable(&c.ents[c.at[k-1]], now) {
 		k--
 	}
-	c.at = append(c.at, 0)
-	copy(c.at[k+1:], c.at[k:])
-	c.at[k] = int32(s)
+	lim := c.base
+	if k > 0 {
+		e := &c.ents[c.at[k-1]]
+		lim = e.addr + span(e.size)
+	}
+	if lim+need > c.end || k == len(c.at) {
+		return -1
+	}
+	for _, si := range c.at[k:] {
+		e := &c.ents[si]
+		e.res, e.doomed = false, true
+		c.doomedN++
+		c.evict++
+	}
+	c.flushes++
+	c.freeDoomed(flushStep)
+	if c.doomedN > 0 {
+		return -1
+	}
+	return c.top()
+}
+
+// steal silences the voices that play samples above the first pinned one
+// from the top, so a flush may take them. A silenced voice reads on until
+// an end flag; audsrv refuses its channel until then.
+func (c *Cache) steal(now int64) {
+	k := len(c.at)
+	for k > 0 && !c.ents[c.at[k-1]].pinned && !c.ents[c.at[k-1]].loading {
+		k--
+	}
+	for i := firstVoice; i < firstVoice+Voices; i++ {
+		v := &c.voices[i]
+		if v.end <= now {
+			continue
+		}
+		e := &c.ents[v.ent]
+		if !e.held || e.pinned || e.loading || !c.above(int(v.ent), k) {
+			continue
+		}
+		sysVoiceVol(i, 0, 0)
+		v.end = now
+		e.busyEnd = now
+		c.stolen++
+	}
+}
+
+// above reports whether entry s is in c.at at k or after.
+func (c *Cache) above(s, k int) bool {
+	for _, si := range c.at[k:] {
+		if int(si) == s {
+			return true
+		}
+	}
+	return false
+}
+
+// freeDoomed gives up to n flushed samples back to audsrv, from the top.
+func (c *Cache) freeDoomed(n int) {
+	for ; n > 0 && c.doomedN > 0 && len(c.at) > 0; n-- {
+		s := int(c.at[len(c.at)-1])
+		if !c.ents[s].doomed {
+			return
+		}
+		c.drop(s)
+	}
+}
+
+// hold puts entry s in the list at addr (the top) for its load.
+func (c *Cache) hold(s, addr int) {
+	e := &c.ents[s]
+	c.aid++
+	if c.aid == 0 {
+		c.aid = 1
+	}
+	e.addr, e.held, e.aid = addr, true, c.aid
+	c.at = append(c.at, int32(s))
 	c.live += span(e.size)
 }
 
-// drop frees entry s's SPU RAM.
-func (c *Cache) drop(s int) {
+// unhold takes entry s off the list copy (audsrv has no sample for it).
+func (c *Cache) unhold(s int) {
 	e := &c.ents[s]
-	if !e.res && !e.loading {
+	if !e.held {
 		return
 	}
 	for k, si := range c.at {
@@ -495,8 +538,23 @@ func (c *Cache) drop(s int) {
 			break
 		}
 	}
-	e.res, e.loading = false, false
+	e.held = false
 	c.live -= span(e.size)
+}
+
+// drop takes entry s's sample off audsrv's list.
+func (c *Cache) drop(s int) {
+	e := &c.ents[s]
+	if !e.held || e.loading {
+		return
+	}
+	sysFree(int(e.aid))
+	if e.doomed {
+		e.doomed = false
+		c.doomedN--
+	}
+	e.res = false
+	c.unhold(s)
 }
 
 // finish makes entry s playable and plays what waited for it.
@@ -537,31 +595,8 @@ func (c *Cache) finish(s int, id SoundID) {
 
 func aligned16(p []byte) bool { return uintptr(unsafe.Pointer(&p[0]))%16 == 0 }
 
-// transWait moves p to SPU RAM at addr and waits for the DMA, at most
-// transLimitUS for each part.
-func (c *Cache) transWait(p []byte, addr int) error {
-	t := sysNowUS()
-	for spin := 0; sysTrans(p, addr) != 0; spin++ {
-		if spin > 1000 || sysNowUS()-t > transLimitUS || sysTransDone() < 0 {
-			return ErrNoSpace
-		}
-	}
-	trace("SPU2 DMA wait", false, 0)
-	t = sysNowUS()
-	polls := 0
-	for sysTransDone() != 1 {
-		polls++
-		if polls > syncSpin || sysNowUS()-t > transLimitUS {
-			trace("SPU2 DMA wait", true, -polls)
-			return ErrDMA
-		}
-	}
-	trace("SPU2 DMA wait", true, polls)
-	return nil
-}
-
-// waitJob finishes the upload in progress (it shares the buffer and the
-// DMA channel with an upload that waits).
+// waitJob finishes the upload in progress (it shares the buffers with an
+// upload that waits).
 func (c *Cache) waitJob() {
 	l := &c.ld
 	for spin := 0; (l.on || l.rOn) && spin < syncSpin; spin++ {
@@ -576,49 +611,86 @@ func (c *Cache) waitJob() {
 // it (from its bank or its own blob).
 func (c *Cache) loadSync(s int, id SoundID, blob []byte) error {
 	c.waitJob()
+	c.freeDoomed(len(c.at))
 	e := &c.ents[s]
 	c.tick++
 	e.lastUse = c.tick
 	if e.res {
 		return nil
 	}
-	if e.loading {
+	if e.loading || e.doomed || span(e.size) > c.end-c.base {
 		return ErrNoSpace
 	}
-	a := c.place(span(e.size), sysNowUS())
-	if a < 0 {
+	total := snd.BlobHeader + span(e.size)
+	if sysStageTake(total) != 0 {
 		return ErrNoSpace
 	}
-	c.hold(s, a)
 	var bankOff int64
 	if blob == nil && e.raw == nil {
-		bankOff = int64(e.bank.ix.Entry(e.idx).Off) + snd.BlobHeader
+		bankOff = int64(e.bank.ix.Entry(e.idx).Off)
 	}
-	for off := 0; off < e.size; {
-		n := min(LoadChunk, e.size-off)
+	for off := 0; off < total; {
+		n := min(LoadChunk, total-off)
 		var p []byte
 		switch {
 		case blob != nil:
-			p = blob[snd.BlobHeader+off : snd.BlobHeader+off+n]
+			p = blob[off:min(off+n, len(blob))]
 		case e.raw != nil:
-			p = e.raw[snd.BlobHeader+off : snd.BlobHeader+off+n]
+			p = e.raw[off : off+n]
 		default:
 			p = c.ld.buf[:n]
 			if err := e.bank.readAt(p, bankOff+int64(off)); err != nil {
-				c.drop(s)
+				sysStageRelease()
 				return err
 			}
 		}
-		if !aligned16(p) {
-			copy(c.ld.buf, p)
+		if len(p) < n || !aligned16(p) {
+			k := copy(c.ld.buf, p)
+			clear(c.ld.buf[k:n])
 			p = c.ld.buf[:n]
 		}
-		if err := c.transWait(p, a+off); err != nil {
-			c.drop(s)
-			return err
+		if sysStage(p, off) != 0 {
+			sysStageRelease()
+			return ErrDMA
 		}
 		off += n
 	}
+	a := c.place(span(e.size), sysNowUS(), true)
+	if a < 0 {
+		sysStageRelease()
+		return ErrNoSpace
+	}
+	c.hold(s, a)
+	if sysLoadStart(total, int(e.aid)) != 0 {
+		c.unhold(s)
+		sysStageRelease()
+		return ErrDMA
+	}
+	e.loading = true
+	trace("audsrv load wait", false, 0)
+	t := sysNowUS()
+	for polls := 0; ; polls++ {
+		r := sysLoadPoll()
+		if r == 1 {
+			trace("audsrv load wait", true, polls)
+			break
+		}
+		if r < 0 {
+			trace("audsrv load wait", true, r)
+			e.loading = false
+			c.unhold(s)
+			sysStageRelease()
+			return ErrNoSpace
+		}
+		if polls > syncSpin || sysNowUS()-t > loadLimitUS {
+			// The load still runs: the loader ends it later.
+			trace("audsrv load wait", true, -polls)
+			l := &c.ld
+			l.on, l.ent, l.id, l.total, l.staged, l.read, l.have, l.lOn, l.waitOn = true, s, id, total, total, total, 0, true, false
+			return ErrDMA
+		}
+	}
+	sysStageRelease()
 	c.finish(s, id)
 	return nil
 }
@@ -640,11 +712,12 @@ func (c *Cache) preload(id SoundID, blob []byte) error {
 	return c.loadSync(s, id, blob)
 }
 
-// Preload uploads a sound now (the caller waits for the read and the DMA).
+// Preload uploads a sound now (the caller waits for the read and the load).
 func (c *Cache) Preload(id SoundID) error { return c.preload(id, nil) }
 
 // Pin preloads a sound and keeps it in SPU RAM for good (interface sounds).
-// Pin them first, at boot: they then sit at the bottom of SPU RAM.
+// Pin them first, at boot: they then sit at the bottom of SPU RAM, below
+// what a flush takes.
 func (c *Cache) Pin(id SoundID) error {
 	if err := c.Preload(id); err != nil {
 		return err
@@ -739,8 +812,6 @@ func (c *Cache) PreloadMany(ids []SoundID, buf []byte) (reads int, err error) {
 	return reads, err
 }
 
-// ---- uploads in steps ----
-
 // ErrLoop is returned for a sound that loops (not supported).
 var ErrLoop = errors.New("audio: looping sound")
 
@@ -808,6 +879,16 @@ func (c *Cache) want(id SoundID, vol, pan float32) {
 	p.id, p.vol, p.pan, p.until = id, vol, pan, now+lateUS
 }
 
+// wanted reports whether a play waits for id's upload.
+func (c *Cache) wanted(id SoundID, now int64) bool {
+	for i := range c.ld.late {
+		if p := &c.ld.late[i]; p.id == id && p.until >= now {
+			return true
+		}
+	}
+	return false
+}
+
 // Waiting reports whether a play waits for an upload (the reads for it are
 // urgent).
 func (c *Cache) Waiting() bool {
@@ -833,7 +914,7 @@ func (c *Cache) TakeLate() (id SoundID, vol, pan float32) {
 	return p.id, p.vol, p.pan
 }
 
-// next starts the upload of the first queued sound that can get SPU RAM.
+// next starts the upload of the first queued sound that can get a slot.
 func (c *Cache) next() {
 	l := &c.ld
 	for l.nq > 0 && !l.on {
@@ -847,25 +928,21 @@ func (c *Cache) next() {
 			return // every slot busy: try again later
 		}
 		e := &c.ents[s]
-		if e.loading {
+		if e.loading || e.doomed {
 			return
 		}
-		if span(e.size) > c.end-c.base {
+		total := snd.BlobHeader + span(e.size)
+		if span(e.size) > c.end-c.base || sysStageTake(total) != 0 {
 			c.popQ()
 			c.qlost++
 			continue
 		}
-		a := c.place(span(e.size), sysNowUS())
-		if a < 0 {
-			return // the samples in the way play: try again later
-		}
 		c.popQ()
-		c.hold(s, a)
 		c.tick++
-		e.lastUse = c.tick
-		l.on, l.ent, l.id, l.read, l.sent, l.have = true, s, id, 0, 0, 0
+		e.lastUse, e.loading = c.tick, true
+		l.on, l.ent, l.id, l.total, l.read, l.staged, l.have, l.lOn, l.waitOn = true, s, id, total, 0, 0, 0, false, false
 		if e.raw == nil {
-			l.off = int64(e.bank.ix.Entry(e.idx).Off) + snd.BlobHeader
+			l.off = int64(e.bank.ix.Entry(e.idx).Off)
 		}
 	}
 }
@@ -876,13 +953,18 @@ func (c *Cache) popQ() {
 	l.nq--
 }
 
-// abort drops the upload in progress.
+// abort drops the upload in progress (before its load).
 func (c *Cache) abort() {
 	l := &c.ld
 	if l.on {
-		c.drop(l.ent)
+		c.ents[l.ent].loading = false
+		c.unhold(l.ent)
+		sysStageRelease()
 	}
-	l.on, l.have = false, 0
+	if l.rOn {
+		l.orph = true
+	}
+	l.on, l.lOn, l.waitOn, l.have = false, false, false, 0
 }
 
 // StartRead starts the disc read the upload in progress needs next, when
@@ -892,14 +974,14 @@ func (c *Cache) StartRead() bool {
 	if !l.on {
 		c.next()
 	}
-	if !l.on || l.rOn || l.have > 0 || l.tOn && l.sent+l.tN >= c.ents[l.ent].size {
+	if !l.on || l.rOn || l.have > 0 || l.lOn {
 		return false
 	}
 	e := &c.ents[l.ent]
-	if e.raw != nil || l.read >= e.size || fio.Busy() {
+	if e.raw != nil || l.read >= l.total || fio.Busy() {
 		return false
 	}
-	n := min(LoadChunk, e.size-l.read)
+	n := min(LoadChunk, l.total-l.read)
 	f := e.bank.f
 	if err := f.StartRead(l.buf[:n], l.off+int64(l.read)); err != nil {
 		if errors.Is(err, fio.ErrReset) && e.bank.reopen() == nil {
@@ -915,17 +997,26 @@ func (c *Cache) StartRead() bool {
 	return true
 }
 
-// Collect advances the uploads: finishes a read that is done, an SPU2 DMA
-// that is done, starts the next DMA (at most one per Update) and the next
-// queued upload. It never waits. Call it once a frame.
+// Collect advances the uploads: finishes a read that is done, copies it to
+// the IOP, starts audsrv's load when the blob is there and room is made,
+// ends a load that is done, starts the next queued upload. It never waits.
+// Call it once a frame.
 func (c *Cache) Collect() { c.step(false) }
 
 func (c *Cache) step(force bool) {
 	l := &c.ld
-	if !l.on && l.nq == 0 && !l.rOn {
+	if !l.on && l.nq == 0 && !l.rOn && c.doomedN == 0 {
 		return
 	}
 	t0 := sysNowUS()
+	c.advance()
+	if d := sysNowUS() - t0; d > c.stepMax {
+		c.stepMax = d
+	}
+}
+
+func (c *Cache) advance() {
+	l := &c.ld
 	if l.rOn {
 		if done, err := l.rf.ReadDone(); done {
 			l.rOn = false
@@ -939,44 +1030,82 @@ func (c *Cache) step(force bool) {
 			}
 		}
 	}
+	if c.doomedN > 0 {
+		c.freeDoomed(flushStep)
+	}
 	if !l.on && ensure() {
 		c.next()
 	}
-	if l.on && l.tOn && sysTransDone() == 1 {
-		l.tOn = false
-		l.sent += l.tN
-		if l.sent >= c.ents[l.ent].size {
-			l.on = false
-			c.finish(l.ent, l.id)
-			if !l.on {
-				c.next()
-			}
-		}
+	if !l.on {
+		return
 	}
-	if l.on && !l.tOn && (force || l.frame != updCount) {
-		e := &c.ents[l.ent]
+	e := &c.ents[l.ent]
+	if !l.lOn && l.staged < l.total {
 		var p []byte
 		at := 0
-		if e.raw != nil && l.read < e.size {
-			n := min(LoadChunk, e.size-l.read)
+		if e.raw != nil {
+			n := min(LoadChunk, l.total-l.read)
 			at = l.read
-			p = e.raw[snd.BlobHeader+at : snd.BlobHeader+at+n]
-			if !aligned16(p) {
-				copy(l.buf, p)
-				p = l.buf[:n]
-			}
+			p = e.raw[at : at+n]
 		} else if l.have > 0 {
 			p, at = l.buf[:l.have], l.at
 		}
-		if p != nil && sysTrans(p, e.addr+at) == 0 {
-			l.tOn, l.tN, l.frame, l.have = true, len(p), updCount, 0
+		if p != nil {
+			if !aligned16(p) {
+				copy(l.buf, p)
+				p = l.buf[:len(p)]
+			}
+			if sysStage(p, at) != 0 {
+				c.abort()
+				return
+			}
+			l.staged += len(p)
+			l.have = 0
 			if e.raw != nil {
 				l.read += len(p)
 			}
 		}
 	}
-	if d := sysNowUS() - t0; d > c.stepMax {
-		c.stepMax = d
+	if !l.lOn && l.staged >= l.total {
+		now := sysNowUS()
+		urgent := c.wanted(l.id, now)
+		a := c.place(span(e.size), now, urgent)
+		if a < 0 {
+			switch {
+			case !urgent:
+				// A request no play waits for does not flush.
+				c.qlost++
+				c.abort()
+			case !l.waitOn:
+				l.waitOn, l.waitAt = true, now
+			case now-l.waitAt > roomWaitUS:
+				c.qlost++
+				c.abort()
+			case now-l.waitAt > stealUS:
+				c.steal(now)
+			}
+			return
+		}
+		c.hold(l.ent, a)
+		if sysLoadStart(l.total, int(e.aid)) != 0 {
+			c.abort()
+			return
+		}
+		l.lOn = true
+	}
+	if l.lOn {
+		switch r := sysLoadPoll(); {
+		case r == 1:
+			l.lOn, l.on = false, false
+			sysStageRelease()
+			c.finish(l.ent, l.id)
+			if !l.on {
+				c.next()
+			}
+		case r < 0:
+			c.qlost++
+			c.abort()
+		}
 	}
 }
 
@@ -999,13 +1128,6 @@ func (c *Cache) PollPrefetch() {
 	c.StartRead()
 }
 
-// Free drops a sound from SPU RAM (it stays registered).
-func (c *Cache) Free(id SoundID) {
-	if s := c.ref(id); s >= 0 && c.ents[s].res {
-		c.drop(s)
-	}
-}
-
 // Pan law: constant power, 33 steps.
 var panL, panR [33]int32
 
@@ -1014,6 +1136,13 @@ func init() {
 		th := float64(i) * math.Pi / 64
 		panL[i] = int32(math.Cos(th)*16383 + 0.5)
 		panR[i] = int32(math.Sin(th)*16383 + 0.5)
+	}
+}
+
+// Free drops a sound from SPU RAM (it stays registered).
+func (c *Cache) Free(id SoundID) {
+	if s := c.ref(id); s >= 0 && c.ents[s].res {
+		c.drop(s)
 	}
 }
 
@@ -1039,13 +1168,7 @@ func (c *Cache) Play(id SoundID, vol, pan float32) Voice {
 	c.tick++
 	e.lastUse = c.tick
 	now := sysNowUS()
-	v := vol * master * fxVol
-	if v > 1 {
-		v = 1
-	}
-	pi := int((clampPan(pan)+1)*16 + 0.5)
-	l := int(float32(panL[pi]) * v)
-	r := int(float32(panR[pi]) * v)
+	l, r := volumes(vol, pan)
 	for try := 0; try < 4; try++ {
 		ch := -1
 		for i := firstVoice; i < firstVoice+Voices; i++ {
@@ -1056,7 +1179,7 @@ func (c *Cache) Play(id SoundID, vol, pan float32) Voice {
 		if ch < 0 {
 			break
 		}
-		if got := sysPlayAt(ch, e.addr, e.pitch, l, r); got >= 0 {
+		if sysPlay(ch, int(e.aid), l, r) == ch {
 			c.serial++
 			c.voices[ch] = voiceState{end: now + e.durUS, serial: c.serial, ent: int32(s)}
 			if end := now + e.durUS; end > e.busyEnd {
@@ -1068,6 +1191,19 @@ func (c *Cache) Play(id SoundID, vol, pan float32) Voice {
 	}
 	c.dropped++
 	return Voice{}
+}
+
+// volumes is the voice's left and right volume (0..0x3fff) for vol and pan.
+func volumes(vol, pan float32) (int, int) {
+	v := vol * master * fxVol
+	if v > 1 {
+		v = 1
+	}
+	if v < 0 {
+		v = 0
+	}
+	pi := int((clampPan(pan)+1)*16 + 0.5)
+	return int(float32(panL[pi]) * v), int(float32(panR[pi]) * v)
 }
 
 func clampPan(p float32) float32 {
@@ -1092,9 +1228,8 @@ func (c *Cache) SetVoice(v Voice, vol, pan float32) {
 	if !v.Valid() || c.voices[v.ch].serial != v.serial {
 		return
 	}
-	x := vol * master * fxVol
-	pi := int((clampPan(pan)+1)*16 + 0.5)
-	sysVoiceVol(int(v.ch), int(float32(panL[pi])*x), int(float32(panR[pi])*x))
+	l, r := volumes(vol, pan)
+	sysVoiceVol(int(v.ch), l, r)
 }
 
 func fillCacheStats(s *Stats) {
@@ -1108,8 +1243,8 @@ func fillCacheStats(s *Stats) {
 			s.VoicesBusy++
 		}
 	}
-	s.SPUUsed, s.SPUTop = c.live, c.top()
-	s.Evictions, s.Dropped = c.evict, c.dropped
+	s.SPUUsed, s.SPUTop = c.live, c.top()-c.base
+	s.Evictions, s.Flushes, s.Stolen, s.Dropped = c.evict, c.flushes, c.stolen, c.dropped
 	s.Loads, s.Reloads, s.Skipped, s.Late, s.LoadQueueLost = c.loads, c.reloads, c.skipped, c.late, c.qlost
 	s.LoadStepMaxUS = c.stepMax
 }

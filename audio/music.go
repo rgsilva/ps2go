@@ -553,6 +553,7 @@ func fillMusicStats(s *Stats) {
 	if inited && ringBuf != nil {
 		s.MusicRing = int(ringWr - sysRingRd())
 		s.UnderrunFrames = sysUnderruns()
+		s.FedFrames = sysFed()
 	}
 	s.SourceStalls = stalls
 	s.MusicReadErrors = readErrs

@@ -27,7 +27,7 @@ func noisy(name string, frames int, seed int64) snd.Sound {
 func setup(t *testing.T, budget int) *Cache {
 	fake.plays, fake.now = nil, 1000000
 	fake.busy = [24]bool{}
-	fake.transWait, fake.transFail, fake.transN = 0, false, 0
+	fake.transWait, fake.transFail, fake.transN, fake.frees = 0, false, 0, 0
 	fio.HostReadDelay = 1
 	inited, bootGen = false, -1
 	if err := Init(Config{}); err != nil {
@@ -55,18 +55,26 @@ func frame(c *Cache) {
 	c.StartRead()
 }
 
-// checkSPU verifies the cache's books against the fake SPU RAM: resident
-// samples hold their bank data, nothing overlaps, live adds up.
+// checkSPU verifies the cache's books against the fake audsrv: its copy of
+// the sample list is audsrv's list (same samples, order and addresses),
+// resident samples hold their bank data, nothing overlaps, live adds up.
 func checkSPU(t *testing.T, c *Cache, data [][]byte) {
 	t.Helper()
-	live, last := 0, c.base
+	live, last, k := 0, c.base, 0
 	for _, si := range c.at {
 		e := &c.ents[si]
-		if e.addr < last || e.addr%spuAlign != 0 || e.addr+span(e.size) > c.end {
+		if e.addr < last || e.addr%spuAlign != 0 || e.addr+span(e.size) > c.end || !e.held {
 			t.Fatalf("sample at %#x (size %d) overlaps or leaves the region (last end %#x)", e.addr, e.size, last)
 		}
 		last = e.addr + span(e.size)
 		live += span(e.size)
+		if e.loading {
+			continue
+		}
+		if k >= len(fake.list) || fake.list[k].id != int(e.aid) || fake.list[k].addr != e.addr {
+			t.Fatalf("list copy differs from audsrv at %d: %+v vs aid %d addr %#x", k, fake.list, e.aid, e.addr)
+		}
+		k++
 		if e.res && data != nil {
 			want := data[e.idx]
 			if !bytes.Equal(fake.spu[e.addr:e.addr+e.size], want) {
@@ -74,12 +82,15 @@ func checkSPU(t *testing.T, c *Cache, data [][]byte) {
 			}
 		}
 	}
+	if k != len(fake.list) {
+		t.Fatalf("audsrv holds %d samples, the copy %d", len(fake.list), k)
+	}
 	if live != c.live {
 		t.Fatalf("live %d, samples add to %d", c.live, live)
 	}
 	for i := range c.ents {
-		if e := &c.ents[i]; (e.res || e.loading) != c.holds(i) {
-			t.Fatalf("entry %d res=%v loading=%v but in the address list=%v", i, e.res, e.loading, c.holds(i))
+		if e := &c.ents[i]; e.held != c.holds(i) || e.res && !e.held || e.doomed && !e.held {
+			t.Fatalf("entry %d res=%v held=%v doomed=%v but in the address list=%v", i, e.res, e.held, e.doomed, c.holds(i))
 		}
 	}
 }
@@ -102,7 +113,9 @@ func (c *Cache) holds(s int) bool {
 	return false
 }
 
-func TestEvictLRU(t *testing.T) {
+// A sound that does not fit flushes every sample above the first one that
+// may not go; the new sound then sits at the bottom.
+func TestFlushWhenFull(t *testing.T) {
 	c := setup(t, 3*span(len(blobOf(28*64))-snd.BlobHeader))
 	ids := make([]SoundID, 5)
 	for i := range ids {
@@ -113,43 +126,102 @@ func TestEvictLRU(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	c.Preload(ids[0]) // 1 is now the least recently used
 	if err := c.Preload(ids[3]); err != nil {
 		t.Fatal(err)
 	}
-	if c.Resident(ids[1]) || !c.Resident(ids[0]) || !c.Resident(ids[2]) || !c.Resident(ids[3]) {
-		t.Fatal("wrong victim")
+	if c.Resident(ids[0]) || c.Resident(ids[1]) || c.Resident(ids[2]) || !c.Resident(ids[3]) {
+		t.Fatal("flush left samples")
 	}
-	if c.evict != 1 || c.ents[ids[3]].addr != c.ents[ids[1]].addr {
-		t.Fatalf("evictions %d; the new sound is not in the freed place", c.evict)
+	if c.evict != 3 || c.flushes != 1 || fake.frees != 3 || c.ents[ids[3]].addr != c.base {
+		t.Fatalf("evictions %d flushes %d frees %d; the new sound at %#x", c.evict, c.flushes, fake.frees, c.ents[ids[3]].addr)
 	}
 	checkSPU(t, c, nil)
 }
 
-func TestPlayingIsPinned(t *testing.T) {
+// A sample that plays stays with everything below it; the flush takes only
+// what is above.
+func TestFlushKeepsPlayingBelow(t *testing.T) {
 	sz := span(len(blobOf(28*64)) - snd.BlobHeader)
-	c := setup(t, 2*sz)
-	a := c.AddBlob("a", blobOf(28*64), 22050, 28*64)
-	b := c.AddBlob("b", blobOf(28*64), 22050, 28*64)
-	d := c.AddBlob("d", blobOf(28*64), 22050, 28*64)
-	c.Preload(a)
-	c.Preload(b)
-	if !c.Play(a, 1, 0).Valid() || !c.Play(b, 1, 0).Valid() {
-		t.Fatal("play failed")
+	c := setup(t, 3*sz)
+	ids := make([]SoundID, 4)
+	for i := range ids {
+		ids[i] = c.AddBlob("s", blobOf(28*64), 22050, 28*64)
+		if i < 3 {
+			c.Preload(ids[i])
+		}
 	}
-	if c.Preload(d) == nil || c.Resident(d) {
-		t.Fatal("d evicted a playing sound")
+	if !c.Play(ids[0], 1, 0).Valid() {
+		t.Fatal("play")
 	}
-	fake.now += 2000000
-	if c.Preload(d) != nil || !c.Play(d, 1, 0).Valid() {
-		t.Fatal("d did not load after the others ended")
+	if err := c.Preload(ids[3]); err != nil {
+		t.Fatal(err)
+	}
+	if !c.Resident(ids[0]) || c.Resident(ids[1]) || c.Resident(ids[2]) || c.ents[ids[3]].addr != c.base+sz || c.evict != 2 {
+		t.Fatalf("resident %v %v %v, new at %#x, evictions %d", c.Resident(ids[0]), c.Resident(ids[1]), c.Resident(ids[2]), c.ents[ids[3]].addr, c.evict)
+	}
+	checkSPU(t, c, nil)
+}
+
+// An upload a play waits for that finds the top taken by a sample that
+// plays waits 100 ms, then silences that voice and flushes; one that finds
+// a pinned sample in the way is dropped once no play waits for it.
+func TestRoomWait(t *testing.T) {
+	sz := span(len(blobOf(28*64)) - snd.BlobHeader)
+	for _, pin := range []bool{false, true} {
+		c := setup(t, 2*sz)
+		a := c.AddBlob("a", blobOf(28*64), 22050, 28*64)
+		long := c.AddBlob("l", blobOf(28*64), 22050, 28*64*400)
+		d := c.AddBlob("d", blobOf(28*64), 22050, 28*64)
+		c.Preload(a)
+		if pin {
+			c.Pin(long)
+		} else {
+			c.Preload(long)
+		}
+		v := c.Play(long, 1, 0)
+		c.Play(d, 1, 0)
+		frames := 0
+		for ; frames < 300 && c.PrefetchBusy(); frames++ {
+			frame(c)
+			fake.now += 16000
+		}
+		switch {
+		case !pin && (!c.Resident(d) || c.stolen != 1 || fake.vols[v.ch] != [2]int{0, 0} || c.Resident(long) || frames > 10):
+			t.Fatalf("steal: d resident %v stolen %d vols %v frames %d", c.Resident(d), c.stolen, fake.vols[v.ch], frames)
+		case pin && (c.Resident(d) || c.qlost != 1 || !c.Resident(long) || c.stolen != 0 || frames > 20):
+			t.Fatalf("pinned: d resident %v lost %d stolen %d frames %d", c.Resident(d), c.qlost, c.stolen, frames)
+		}
+		checkSPU(t, c, nil)
+		fake.list = fake.list[:0]
 	}
 }
 
-// A freed sample in the middle leaves a gap the next sample of that size
-// takes; nothing else moves and nothing is reloaded.
-func TestHoleReuse(t *testing.T) {
-	big := 28 * 38000
+// A request no play waits for (Request, Prefetch) never flushes: it is
+// dropped when the budget is full.
+func TestRequestDoesNotFlush(t *testing.T) {
+	sz := span(len(blobOf(28*64)) - snd.BlobHeader)
+	c := setup(t, 2*sz)
+	ids := make([]SoundID, 3)
+	for i := range ids {
+		ids[i] = c.AddBlob("s", blobOf(28*64), 22050, 28*64)
+	}
+	c.Preload(ids[0])
+	c.Preload(ids[1])
+	c.Request(ids[2])
+	for i := 0; i < 20 && c.PrefetchBusy(); i++ {
+		frame(c)
+		fake.now += 16000
+	}
+	if c.Resident(ids[2]) || !c.Resident(ids[0]) || !c.Resident(ids[1]) || c.flushes != 0 || c.qlost != 1 {
+		t.Fatalf("request flushed: flushes %d lost %d", c.flushes, c.qlost)
+	}
+	checkSPU(t, c, nil)
+}
+
+// A freed sample in the middle leaves a hole audsrv does not reuse; once the
+// samples above it go too, the next sample lands where it was.
+func TestTopReclaim(t *testing.T) {
+	big := 28 * 3000
 	c := setup(t, 0)
 	ids := make([]SoundID, 4)
 	for i := range ids {
@@ -160,16 +232,22 @@ func TestHoleReuse(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	a1, a2, n0 := c.ents[ids[1]].addr, c.ents[ids[2]].addr, fake.transN
-	c.Free(ids[0])
+	a1, a2 := c.ents[ids[1]].addr, c.ents[ids[2]].addr
+	c.Free(ids[1])
 	if err := c.Preload(ids[3]); err != nil {
 		t.Fatal(err)
 	}
-	if c.ents[ids[3]].addr != c.base || c.ents[ids[1]].addr != a1 || c.ents[ids[2]].addr != a2 || c.evict != 0 || c.reloads != 0 {
-		t.Fatalf("new sample at %#x, evictions %d", c.ents[ids[3]].addr, c.evict)
+	if c.ents[ids[3]].addr != a2+span(c.ents[ids[2]].size) {
+		t.Fatalf("sample after a hole at %#x", c.ents[ids[3]].addr)
 	}
-	if want := (c.ents[ids[3]].size + LoadChunk - 1) / LoadChunk; fake.transN-n0 != want {
-		t.Fatalf("%d DMA steps, want %d", fake.transN-n0, want)
+	checkSPU(t, c, nil)
+	c.Free(ids[3])
+	c.Free(ids[2])
+	if err := c.Preload(ids[1]); err != nil {
+		t.Fatal(err)
+	}
+	if c.ents[ids[1]].addr != a1 || c.evict != 0 || c.reloads != 1 {
+		t.Fatalf("reload at %#x, want %#x; evictions %d", c.ents[ids[1]].addr, a1, c.evict)
 	}
 	checkSPU(t, c, nil)
 }
@@ -202,7 +280,7 @@ func TestVoicesAndPan(t *testing.T) {
 }
 
 // A play of a sound not in SPU RAM never reads at once: it is counted as
-// skipped, uploaded in steps (reads through StartRead, one DMA per Update)
+// skipped, uploaded in steps (reads through StartRead, one load at the end)
 // and played late when the upload ends in time.
 func TestPlayMissIsAsync(t *testing.T) {
 	setup(t, 0)
@@ -223,12 +301,12 @@ func TestPlayMissIsAsync(t *testing.T) {
 		frame(c)
 		fake.now += 16000
 	}
-	chunks := (c.ents[c.ref(1)].size + LoadChunk - 1) / LoadChunk
-	if !c.Resident(1) || fake.transN != chunks || fio.HostWaits() != w0 {
-		t.Fatalf("resident %v, %d DMA steps (want %d), waits %d", c.Resident(1), fake.transN, chunks, fio.HostWaits()-w0)
+	chunks := (snd.BlobHeader + c.ents[c.ref(1)].size + LoadChunk - 1) / LoadChunk
+	if !c.Resident(1) || fake.transN != 1 || fio.HostWaits() != w0 {
+		t.Fatalf("resident %v, %d loads, waits %d", c.Resident(1), fake.transN, fio.HostWaits()-w0)
 	}
-	if steps < chunks*3 {
-		t.Fatalf("upload took %d frames for %d chunks: more than one DMA a frame", steps, chunks)
+	if steps < chunks {
+		t.Fatalf("upload took %d frames for %d chunks: more than one read a frame", steps, chunks)
 	}
 	// The upload took longer than the late window: the play is lost.
 	if c.late != 0 || len(fake.plays) != 0 || c.Waiting() {
@@ -374,7 +452,7 @@ func TestChurn(t *testing.T) {
 		t.Fatalf("frame work allocated %v", n)
 	}
 	checkSPU(t, c, data)
-	t.Logf("loads %d reloads %d evictions %d skipped %d late %d lost %d live %d KB", c.loads, c.reloads, c.evict, c.skipped, c.late, c.qlost, c.live>>10)
+	t.Logf("loads %d reloads %d evictions %d flushes %d stolen %d skipped %d late %d lost %d live %d KB", c.loads, c.reloads, c.evict, c.flushes, c.stolen, c.skipped, c.late, c.qlost, c.live>>10)
 }
 
 // A NewCacheN cache allocates nothing after it is made: registration up to
@@ -408,12 +486,14 @@ func TestFixedCacheNoAlloc(t *testing.T) {
 	n = testing.AllocsPerRun(50, func() {
 		id := SoundID(k % 32)
 		k++
-		if !c.Resident(id) && c.Prefetch(id) {
+		if !c.Resident(id) {
+			c.Play(id, 1, 0) // a miss: the upload may flush
 			for spin := 0; c.PrefetchBusy(); spin++ {
 				if spin > 1000 {
 					t.Fatal("prefetch never finished")
 				}
 				frame(c)
+				fake.now += 16000
 			}
 		}
 		fake.now += 10000000
@@ -479,12 +559,14 @@ func TestBankCacheSlots(t *testing.T) {
 	n := testing.AllocsPerRun(50, func() {
 		id := SoundID(k % 40)
 		k++
-		if !c.Resident(id) && c.Prefetch(id) {
+		if !c.Resident(id) {
+			c.Play(id, 1, 0) // a miss: the upload may flush
 			for spin := 0; c.PrefetchBusy(); spin++ {
 				if spin > 1000 {
 					t.Fatal("prefetch never finished")
 				}
 				frame(c)
+				fake.now += 16000
 			}
 		}
 		fake.now += 10000000
@@ -541,11 +623,13 @@ func TestPreloadMany(t *testing.T) {
 	checkSPU(t, c, data)
 	// A buffer smaller than the run splits it; one smaller than a sound
 	// falls back to a plain Preload.
+	fake.list = fake.list[:0] // a new cache: audsrv's list as at boot
 	c2 := NewBankCache(0, b, 64)
 	reads, err = c2.PreloadMany([]SoundID{0, 1, 2, 3}, make([]byte, 1000))
 	if err != nil || reads < 2 || !c2.Resident(0) || !c2.Resident(3) {
 		t.Fatalf("split: reads %d err %v", reads, err)
 	}
+	fake.list = fake.list[:0]
 	c3 := NewBankCache(0, b, 64)
 	if reads, err = c3.PreloadMany([]SoundID{29}, make([]byte, 100)); err != nil || reads != 1 || !c3.Resident(29) {
 		t.Fatalf("small buffer: reads %d err %v", reads, err)

@@ -27,10 +27,13 @@ int ps2go_aud_set_volume(int v);
 int ps2go_aud_voice_vol(int ch, int l, int r);
 int ps2go_spu_bind(void);
 int ps2go_spu_stage(int size);
-int ps2go_spu_copy(const void *data, int size);
-int ps2go_spu_dma(int size, int spu_addr);
-int ps2go_spu_trans_done(void);
-int ps2go_spu_play(int ch, int spu_addr, int pitch, int l, int r);
+int ps2go_stage_take(int size);
+void ps2go_stage_release(void);
+int ps2go_stage_copy(const void *data, int size, int off);
+int ps2go_adpcm_load_start(int size, int id);
+int ps2go_adpcm_load_poll(void);
+int ps2go_adpcm_free(int id);
+int ps2go_adpcm_play(int ch, int id, int l, int r);
 int ps2go_aud_prio(int feeder);
 */
 import "C"
@@ -72,10 +75,7 @@ func sysModules() error {
 	if err := load("libsd", cfg.LibsdPath, iop.Libsd); err != nil {
 		return err
 	}
-	if err := load("audsrv", "", iop.Audsrv); err != nil {
-		return err
-	}
-	return load("sdrdrv", "", iop.Sdrdrv)
+	return load("audsrv", "", iop.Audsrv)
 }
 
 func sysGeneration() int { return sifrpc.Generation() }
@@ -130,7 +130,7 @@ func sysFed() uint32               { return uint32(C.ps2go_aud_fed()) }
 func sysSetVolume(v int) int       { return int(C.ps2go_aud_set_volume(C.int(v))) }
 func sysVoiceVol(ch, l, r int) int { return int(C.ps2go_aud_voice_vol(C.int(ch), C.int(l), C.int(r))) }
 func sysSpuBoot(size int) int {
-	if r := call("bind sdrdrv", func() int { return int(C.ps2go_spu_bind()) }); r < 0 {
+	if r := call("bind audsrv (loads)", func() int { return int(C.ps2go_spu_bind()) }); r < 0 {
 		return r
 	}
 	if r := call("IOP heap: staging "+itoa(size), func() int { return int(C.ps2go_spu_stage(C.int(size))) }); r < 0 {
@@ -139,39 +139,37 @@ func sysSpuBoot(size int) int {
 	return 0
 }
 
-// sysTrans copies data (16-byte aligned, a multiple of 16 bytes) to the IOP
-// and starts its DMA to SPU RAM at addr.
-func sysTrans(data []byte, addr int) int {
-	if Trace == nil {
-		if r := int(C.ps2go_spu_copy(unsafe.Pointer(&data[0]), C.int(len(data)))); r < 0 {
-			return r
-		}
-		return int(C.ps2go_spu_dma(C.int(len(data)), C.int(addr)))
+func sysStageTake(size int) int { return int(C.ps2go_stage_take(C.int(size))) }
+func sysStageRelease()          { C.ps2go_stage_release() }
+
+// sysStage copies data (16-byte aligned, a multiple of 16 bytes) to the
+// upload buffer at off.
+func sysStage(data []byte, off int) int {
+	if Trace != nil {
+		trace("SIF DMA "+itoa(len(data))+" bytes to IOP", false, 0)
 	}
-	if r := call("SIF DMA "+itoa(len(data))+" bytes to IOP", func() int {
-		return int(C.ps2go_spu_copy(unsafe.Pointer(&data[0]), C.int(len(data))))
-	}); r < 0 {
-		return r
+	r := int(C.ps2go_stage_copy(unsafe.Pointer(&data[0]), C.int(len(data)), C.int(off)))
+	if Trace != nil {
+		trace("SIF DMA "+itoa(len(data))+" bytes to IOP", true, r)
 	}
-	return call("SPU2 DMA start to 0x"+hex(addr), func() int { return int(C.ps2go_spu_dma(C.int(len(data)), C.int(addr))) })
+	return r
 }
 
-func hex(v int) string {
-	const d = "0123456789abcdef"
-	if v == 0 {
-		return "0"
+func sysLoadStart(size, id int) int {
+	if Trace != nil {
+		trace("audsrv LOAD_ADPCM "+itoa(size)+" bytes id "+itoa(id), false, 0)
 	}
-	var b [8]byte
-	i := len(b)
-	for ; v > 0 && i > 0; v >>= 4 {
-		i--
-		b[i] = d[v&15]
+	r := int(C.ps2go_adpcm_load_start(C.int(size), C.int(id)))
+	if Trace != nil {
+		trace("audsrv LOAD_ADPCM "+itoa(size)+" bytes id "+itoa(id), true, r)
 	}
-	return string(b[i:])
+	return r
 }
-func sysTransDone() int { return int(C.ps2go_spu_trans_done()) }
-func sysPlayAt(ch, addr, pitch, l, r int) int {
-	return int(C.ps2go_spu_play(C.int(ch), C.int(addr), C.int(pitch), C.int(l), C.int(r)))
+
+func sysLoadPoll() int   { return int(C.ps2go_adpcm_load_poll()) }
+func sysFree(id int) int { return int(C.ps2go_adpcm_free(C.int(id))) }
+func sysPlay(ch, id, l, r int) int {
+	return int(C.ps2go_adpcm_play(C.int(ch), C.int(id), C.int(l), C.int(r)))
 }
 
 var (

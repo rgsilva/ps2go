@@ -5,9 +5,10 @@
 //
 //   - Effects (Cache): short ADPCM samples kept in SPU RAM and played on
 //     hardware voices with volume and pan. 23 voices (core 1 voices 1..23),
-//     about 2.0 MB of SPU RAM (2097152 - 0x5040 bytes). Uploads and voice
-//     starts go through sdrdrv (libsd over RPC) to addresses the Cache
-//     manages; audsrv plays the music stream.
+//     about 2.0 MB of SPU RAM (2097152 - 0x5010 bytes). Uploads, voice
+//     starts and volumes go through audsrv's own sample calls (libsd and
+//     audsrv are the only IOP modules); the Cache keeps a copy of audsrv's
+//     sample list.
 //   - Music: a looping stream. SPU ADPCM from a file (snd.EncodeMusic) is read
 //     with fio's asynchronous reads, decoded on the EE into a PCM ring and
 //     moved to audsrv's ring buffer by a C thread, so a long frame does not
@@ -55,7 +56,7 @@ func trace(step string, done bool, code int) {
 
 // SPU RAM left for samples.
 const (
-	spuBase = 0x5040
+	spuBase = 0x5010 // audsrv's first sample
 	spuEnd  = 2097152
 	// SPUCapacity is the number of bytes of samples SPU RAM holds.
 	SPUCapacity = spuEnd - spuBase
@@ -107,8 +108,8 @@ func boot() error {
 	if r := sysBoot(cfg.Rate); r != 0 {
 		return errors.New("audio: boot failed: " + itoa(r))
 	}
-	if r := sysSpuBoot(LoadChunk); r != 0 {
-		return errors.New("audio: sdrdrv failed: " + itoa(r))
+	if r := sysSpuBoot(stageSize); r != 0 {
+		return errors.New("audio: sample staging failed: " + itoa(r))
 	}
 	bootGen = sysGeneration()
 	trace("feeder thread start", false, 0)
@@ -221,6 +222,8 @@ type Stats struct {
 	SPUUsed         int   // bytes of SPU RAM holding samples (and uploads in progress)
 	SPUTop          int   // bytes from the sample base to the end of the highest sample (holes included)
 	Evictions       int   // samples evicted for room
+	Flushes         int   // times SPU RAM was flushed for room (see Cache)
+	Stolen          int   // voices silenced so a flush could take their samples
 	Loads           int   // samples uploaded
 	Reloads         int   // uploads of a sample that was in SPU RAM before
 	Skipped         int   // plays of a sound not in SPU RAM (queued for upload, not played then)
@@ -231,6 +234,7 @@ type Stats struct {
 	MusicRing       int   // frames waiting in the PCM ring
 	MusicPlaying    bool
 	UnderrunFrames  uint32 // frames of silence put in for music that was not ready
+	FedFrames       uint32 // frames the feeder thread gave audsrv (music and silence)
 	SourceStalls    int    // updates that could not decode for want of file data
 	MusicReadErrors int    // music reads that failed (retried; 8 in a row stop the music)
 	UpdateLastUS    int64
