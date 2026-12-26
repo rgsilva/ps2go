@@ -172,10 +172,12 @@ static void feed_stop(void) {
 	}
 }
 
-// Brings audsrv up after its IRX is loaded (and again after an IOP reset):
-// the EE server, our clients, AUDSRV_INIT, the stream format (stereo 16 bit
-// at rate), the sample list cleared, the stream volume at zero.
-int ps2go_aud_boot(int rate) {
+// Brings audsrv up after its IRX is loaded (and again after an IOP reset),
+// in steps the Go side calls in order: prep (the old threads gone, RPC and
+// IOP heap clients, the call semaphore), the EE server thread, the two
+// clients, AUDSRV_INIT, the stream format (stereo 16 bit at rate), the
+// sample list cleared.
+int ps2go_aud_boot_prep(void) {
 	feed_stop();
 	if (cb_tid > 0) {
 		TerminateThread(cb_tid);
@@ -194,27 +196,31 @@ int ps2go_aud_boot(int rate) {
 	sm.init_count = 1;
 	sm.max_count = 1;
 	rpc_sema = CreateSema(&sm);
+	return rpc_sema < 0 ? -9 : 0;
+}
+
+int ps2go_aud_boot_cb(void) {
 	cb_tid = spawn(cb_thread, cb_stack, sizeof(cb_stack), 0x60);
-	if (cb_tid < 0) {
-		return -10;
-	}
-	if (rpc_bind(&rpc_main) < 0 || rpc_bind(&rpc_feed) < 0) {
-		return -11;
-	}
+	return cb_tid < 0 ? -10 : cb_tid;
+}
+
+int ps2go_aud_boot_bind(int feed) { return rpc_bind(feed ? &rpc_feed : &rpc_main) < 0 ? -11 : 0; }
+
+int ps2go_aud_boot_init(void) {
 	int r = rpc_call(&rpc_main, A_INIT, 64, 64);
-	if (r != 0) {
-		return -12;
-	}
+	return r != 0 ? (r < 0 ? r : -12) : 0;
+}
+
+int ps2go_aud_boot_format(int rate) {
 	rpc_main.buf[0] = rate;
 	rpc_main.buf[1] = 16;
 	rpc_main.buf[2] = 2;
-	r = rpc_call(&rpc_main, A_SET_FORMAT, 12, 4);
-	if (r != 0) {
-		return -13;
-	}
+	return rpc_call(&rpc_main, A_SET_FORMAT, 12, 4) != 0 ? -13 : 0;
+}
+
+int ps2go_aud_boot_adpcm(void) {
 	rpc_main.buf[0] = 0;
-	rpc_call(&rpc_main, A_INIT_ADPCM, 4, 4);
-	return 0;
+	return rpc_call(&rpc_main, A_INIT_ADPCM, 4, 4);
 }
 
 // Starts the feeder thread on a ring of 1<<log2 stereo frames.
@@ -294,12 +300,12 @@ static int sdr_bind(void) {
 	return -2;
 }
 
-// Binds sdrdrv and takes the IOP staging buffer (size bytes, a multiple of
-// 64) for uploads. After an IOP reset the old buffer is gone with the heap.
-int ps2go_spu_boot(int size) {
-	if (sdr_bind() < 0) {
-		return -30;
-	}
+// Binds sdrdrv; then ps2go_spu_stage takes the IOP staging buffer (size
+// bytes, a multiple of 64) for uploads. After an IOP reset the old buffer
+// is gone with the heap.
+int ps2go_spu_bind(void) { return sdr_bind() < 0 ? -30 : 0; }
+
+int ps2go_spu_stage(int size) {
 	spu_stage = SifAllocIopHeap(size);
 	if (spu_stage == 0) {
 		return -31;
@@ -309,10 +315,11 @@ int ps2go_spu_boot(int size) {
 }
 
 // Copies size bytes (a multiple of 16, at most the staging size) from EE
-// memory to the staging buffer and starts the SPU2 DMA to spu_addr on
-// channel 0. libsd moves whole 64-byte blocks. It does not wait for the
-// SPU2 DMA (ps2go_spu_trans_done).
-int ps2go_spu_trans(const void *data, int size, int spu_addr) {
+// memory to the staging buffer (SIF DMA, waited for), then
+// ps2go_spu_dma starts the SPU2 DMA to spu_addr on channel 0. libsd moves
+// whole 64-byte blocks. Nothing waits for the SPU2 DMA
+// (ps2go_spu_trans_done).
+int ps2go_spu_copy(const void *data, int size) {
 	if (spu_stage == 0 || size <= 0 || size > spu_stage_size) {
 		return -32;
 	}
@@ -328,8 +335,15 @@ int ps2go_spu_trans(const void *data, int size, int spu_addr) {
 			return -33;
 		}
 	}
-	while (SifDmaStat(t) >= 0) {
+	for (tries = 0; SifDmaStat(t) >= 0; tries++) {
+		if (tries > 50000000) {
+			return -35;
+		}
 	}
+	return 0;
+}
+
+int ps2go_spu_dma(int size, int spu_addr) {
 	unsigned int *b = rpc_sdr.buf;
 	memset(b, 0, 24);
 	((uint16_t *)b)[2] = 0;          // channel 0
@@ -364,6 +378,18 @@ int ps2go_spu_play(int ch, int spu_addr, int pitch, int l, int r) {
 	h[16] = 3; h[17] = v | (0x20 << 8); b[9] = spu_addr;     // SETADDR SSA
 	h[20] = 2; h[21] = 1 | (0x15 << 8); b[11] = 1u << ch;    // SETSWITCH KON
 	return rpc_call(&rpc_sdr, R_SD_PROC_BATCH2, 48, 4);
+}
+
+// Sets the volumes of core 1 voice ch (Stop sets 0 and 0).
+int ps2go_aud_voice_vol(int ch, int l, int r) {
+	unsigned int *b = rpc_sdr.buf;
+	uint16_t *h = (uint16_t *)b;
+	int v = 1 | (ch << 1);
+	memset(b, 0, 24);
+	h[1] = 2;
+	h[4] = 1; h[5] = v | (0x00 << 8); b[3] = l; // SETPARAM VOLL
+	h[8] = 1; h[9] = v | (0x01 << 8); b[5] = r; // SETPARAM VOLR
+	return rpc_call(&rpc_sdr, R_SD_PROC_BATCH2, 24, 4);
 }
 
 // Priorities of the calling thread and of the feeder (diagnostics).

@@ -4,7 +4,12 @@ package audio
 
 /*
 #include <stdint.h>
-int ps2go_aud_boot(int rate);
+int ps2go_aud_boot_prep(void);
+int ps2go_aud_boot_cb(void);
+int ps2go_aud_boot_bind(int feed);
+int ps2go_aud_boot_init(void);
+int ps2go_aud_boot_format(int rate);
+int ps2go_aud_boot_adpcm(void);
 int ps2go_aud_feed_start(int16_t *pcm, int log2frames, int prio);
 void ps2go_aud_feed_stop(void);
 int ps2go_aud_feed_alive(void);
@@ -20,8 +25,10 @@ uint32_t ps2go_aud_wakes(void);
 int ps2go_aud_available(void);
 int ps2go_aud_set_volume(int v);
 int ps2go_aud_voice_vol(int ch, int l, int r);
-int ps2go_spu_boot(int size);
-int ps2go_spu_trans(const void *data, int size, int spu_addr);
+int ps2go_spu_bind(void);
+int ps2go_spu_stage(int size);
+int ps2go_spu_copy(const void *data, int size);
+int ps2go_spu_dma(int size, int spu_addr);
 int ps2go_spu_trans_done(void);
 int ps2go_spu_play(int ch, int spu_addr, int pitch, int l, int r);
 int ps2go_aud_prio(int feeder);
@@ -36,20 +43,71 @@ import (
 	"github.com/rgsilva/ps2go/ticks"
 )
 
-func sysModules() error {
-	if _, err := sifrpc.LoadModuleBuffer(iop.Libsd); err != nil {
-		return err
+// load loads one module from the ELF, or from path when given.
+func load(name, path string, data []byte) error {
+	step := "load " + name
+	if Trace != nil {
+		if path != "" {
+			step += " from " + path
+		} else {
+			step += " from ELF (" + itoa(len(data)) + " bytes)"
+		}
 	}
-	if _, err := sifrpc.LoadModuleBuffer(iop.Audsrv); err != nil {
-		return err
+	trace(step, false, 0)
+	var id int
+	var err error
+	if path != "" {
+		id, err = sifrpc.LoadModule(path)
+	} else {
+		id, err = sifrpc.LoadModuleBuffer(data)
 	}
-	_, err := sifrpc.LoadModuleBuffer(iop.Sdrdrv)
+	if err != nil && id >= 0 {
+		id = -1
+	}
+	trace(step, true, id)
 	return err
+}
+
+func sysModules() error {
+	if err := load("libsd", cfg.LibsdPath, iop.Libsd); err != nil {
+		return err
+	}
+	if err := load("audsrv", "", iop.Audsrv); err != nil {
+		return err
+	}
+	return load("sdrdrv", "", iop.Sdrdrv)
 }
 
 func sysGeneration() int { return sifrpc.Generation() }
 
-func sysBoot(rate int) int { return int(C.ps2go_aud_boot(C.int(rate))) }
+// call runs one traced step; f returns 0 or more on success.
+func call(step string, f func() int) int {
+	trace(step, false, 0)
+	r := f()
+	trace(step, true, r)
+	return r
+}
+
+func sysBoot(rate int) int {
+	steps := []struct {
+		name string
+		f    func() int
+	}{
+		{"EE: RPC + IOP heap clients", func() int { return int(C.ps2go_aud_boot_prep()) }},
+		{"EE: audsrv callback server thread", func() int { return int(C.ps2go_aud_boot_cb()) }},
+		{"bind audsrv (main)", func() int { return int(C.ps2go_aud_boot_bind(0)) }},
+		{"bind audsrv (feeder)", func() int { return int(C.ps2go_aud_boot_bind(1)) }},
+		{"audsrv INIT (sceSdInit, IOP binds back)", func() int { return int(C.ps2go_aud_boot_init()) }},
+		{"audsrv SET_FORMAT " + itoa(rate), func() int { return int(C.ps2go_aud_boot_format(C.int(rate))) }},
+		{"audsrv INIT_ADPCM", func() int { return int(C.ps2go_aud_boot_adpcm()) }},
+	}
+	for _, s := range steps {
+		if r := call(s.name, s.f); r < 0 {
+			return r
+		}
+	}
+	return 0
+}
 
 func sysFeedStart(ring []int16, log2 int, prio int) int {
 	return int(C.ps2go_aud_feed_start((*C.int16_t)(unsafe.Pointer(&ring[0])), C.int(log2), C.int(prio)))
@@ -71,12 +129,45 @@ func sysUnderruns() uint32         { return uint32(C.ps2go_aud_underruns()) }
 func sysFed() uint32               { return uint32(C.ps2go_aud_fed()) }
 func sysSetVolume(v int) int       { return int(C.ps2go_aud_set_volume(C.int(v))) }
 func sysVoiceVol(ch, l, r int) int { return int(C.ps2go_aud_voice_vol(C.int(ch), C.int(l), C.int(r))) }
-func sysSpuBoot(size int) int      { return int(C.ps2go_spu_boot(C.int(size))) }
+func sysSpuBoot(size int) int {
+	if r := call("bind sdrdrv", func() int { return int(C.ps2go_spu_bind()) }); r < 0 {
+		return r
+	}
+	if r := call("IOP heap: staging "+itoa(size), func() int { return int(C.ps2go_spu_stage(C.int(size))) }); r < 0 {
+		return r
+	}
+	return 0
+}
 
 // sysTrans copies data (16-byte aligned, a multiple of 16 bytes) to the IOP
 // and starts its DMA to SPU RAM at addr.
 func sysTrans(data []byte, addr int) int {
-	return int(C.ps2go_spu_trans(unsafe.Pointer(&data[0]), C.int(len(data)), C.int(addr)))
+	if Trace == nil {
+		if r := int(C.ps2go_spu_copy(unsafe.Pointer(&data[0]), C.int(len(data)))); r < 0 {
+			return r
+		}
+		return int(C.ps2go_spu_dma(C.int(len(data)), C.int(addr)))
+	}
+	if r := call("SIF DMA "+itoa(len(data))+" bytes to IOP", func() int {
+		return int(C.ps2go_spu_copy(unsafe.Pointer(&data[0]), C.int(len(data))))
+	}); r < 0 {
+		return r
+	}
+	return call("SPU2 DMA start to 0x"+hex(addr), func() int { return int(C.ps2go_spu_dma(C.int(len(data)), C.int(addr))) })
+}
+
+func hex(v int) string {
+	const d = "0123456789abcdef"
+	if v == 0 {
+		return "0"
+	}
+	var b [8]byte
+	i := len(b)
+	for ; v > 0 && i > 0; v >>= 4 {
+		i--
+		b[i] = d[v&15]
+	}
+	return string(b[i:])
 }
 func sysTransDone() int { return int(C.ps2go_spu_trans_done()) }
 func sysPlayAt(ch, addr, pitch, l, r int) int {

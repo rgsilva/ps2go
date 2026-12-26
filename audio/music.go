@@ -81,7 +81,9 @@ func musicBoot() error {
 			s.buf[0], s.buf[1] = alignedBuf(chunkBytes), alignedBuf(chunkBytes)
 		}
 	}
-	if r := sysFeedStart(ringBuf, lg, cfg.FeederPriority); r != 0 {
+	if cfg.NoFeeder {
+		sysFeedStop()
+	} else if r := sysFeedStart(ringBuf, lg, cfg.FeederPriority); r != 0 {
 		return ErrBoot
 	}
 	// A stream left from before an IOP reset is opened again and restarts

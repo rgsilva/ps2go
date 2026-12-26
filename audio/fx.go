@@ -35,6 +35,9 @@ const (
 	loadQ    = 32     // upload requests waiting
 	lateN    = 8      // plays waiting for their upload
 	syncSpin = 2000000
+	// transLimitUS bounds an upload that waits (start, then the end of the
+	// SPU2 DMA: 32 KB take about 1 ms).
+	transLimitUS = 1000000
 )
 
 type entry struct {
@@ -534,18 +537,26 @@ func (c *Cache) finish(s int, id SoundID) {
 
 func aligned16(p []byte) bool { return uintptr(unsafe.Pointer(&p[0]))%16 == 0 }
 
-// transWait moves p to SPU RAM at addr and waits for the DMA.
+// transWait moves p to SPU RAM at addr and waits for the DMA, at most
+// transLimitUS for each part.
 func (c *Cache) transWait(p []byte, addr int) error {
+	t := sysNowUS()
 	for spin := 0; sysTrans(p, addr) != 0; spin++ {
-		if spin > 1000 || sysTransDone() < 0 {
+		if spin > 1000 || sysNowUS()-t > transLimitUS || sysTransDone() < 0 {
 			return ErrNoSpace
 		}
 	}
-	for spin := 0; sysTransDone() != 1; spin++ {
-		if spin > syncSpin {
-			return ErrNoSpace
+	trace("SPU2 DMA wait", false, 0)
+	t = sysNowUS()
+	polls := 0
+	for sysTransDone() != 1 {
+		polls++
+		if polls > syncSpin || sysNowUS()-t > transLimitUS {
+			trace("SPU2 DMA wait", true, -polls)
+			return ErrDMA
 		}
 	}
+	trace("SPU2 DMA wait", true, polls)
 	return nil
 }
 
