@@ -43,7 +43,7 @@ const (
 	// roomWaitUS (room held by pinned samples).
 	stealUS    = 100000
 	roomWaitUS = 2000000
-	flushStep  = 32 // samples given back to audsrv per Collect after a flush
+	flushStep  = 16 // samples given back to audsrv per Collect after a flush
 )
 
 type entry struct {
@@ -442,10 +442,7 @@ func (c *Cache) place(need int, now int64, mayFlush bool) int {
 		}
 		return -1
 	}
-	k := len(c.at)
-	for k > 0 && c.evictable(&c.ents[c.at[k-1]], now) {
-		k--
-	}
+	k := c.floor(now)
 	lim := c.base
 	if k > 0 {
 		e := &c.ents[c.at[k-1]]
@@ -454,6 +451,25 @@ func (c *Cache) place(need int, now int64, mayFlush bool) int {
 	if lim+need > c.end || k == len(c.at) {
 		return -1
 	}
+	c.doom(k)
+	c.freeDoomed(flushStep)
+	if c.doomedN > 0 {
+		return -1
+	}
+	return c.top()
+}
+
+// floor is the index in c.at above which every sample may go.
+func (c *Cache) floor(now int64) int {
+	k := len(c.at)
+	for k > 0 && c.evictable(&c.ents[c.at[k-1]], now) {
+		k--
+	}
+	return k
+}
+
+// doom marks the samples from c.at[k] up as gone.
+func (c *Cache) doom(k int) {
 	for _, si := range c.at[k:] {
 		e := &c.ents[si]
 		e.res, e.doomed = false, true
@@ -461,11 +477,23 @@ func (c *Cache) place(need int, now int64, mayFlush bool) int {
 		c.evict++
 	}
 	c.flushes++
-	c.freeDoomed(flushStep)
-	if c.doomedN > 0 {
-		return -1
+}
+
+// Flush drops every sample above the highest one that plays, uploads or
+// is pinned, at once (for a load screen: a call to audsrv per sample). The
+// next uploads then go right above the pinned sounds. It returns how many
+// samples went.
+func (c *Cache) Flush() int {
+	if !ensure() {
+		return 0
 	}
-	return c.top()
+	k := c.floor(sysNowUS())
+	n := len(c.at) - k
+	if n > 0 {
+		c.doom(k)
+	}
+	c.freeDoomed(len(c.at))
+	return n
 }
 
 // steal silences the voices that play samples above the first pinned one

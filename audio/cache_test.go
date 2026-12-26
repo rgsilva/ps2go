@@ -218,6 +218,28 @@ func TestRequestDoesNotFlush(t *testing.T) {
 	checkSPU(t, c, nil)
 }
 
+// Flush drops what lies above the pinned sounds and the one that plays.
+func TestFlush(t *testing.T) {
+	c := setup(t, 0)
+	ids := make([]SoundID, 5)
+	for i := range ids {
+		ids[i] = c.AddBlob("s", blobOf(28*64), 22050, 28*64)
+	}
+	c.Pin(ids[0])
+	for _, id := range ids[1:] {
+		c.Preload(id)
+	}
+	c.Play(ids[2], 1, 0)
+	if n := c.Flush(); n != 2 || !c.Resident(ids[0]) || !c.Resident(ids[1]) || !c.Resident(ids[2]) || c.Resident(ids[3]) || c.Resident(ids[4]) {
+		t.Fatalf("flush took %d", n)
+	}
+	fake.now += 10000000
+	if n := c.Flush(); n != 2 || c.Resident(ids[1]) || !c.Resident(ids[0]) || c.top() != c.base+span(c.ents[ids[0]].size) {
+		t.Fatalf("second flush took %d", n)
+	}
+	checkSPU(t, c, nil)
+}
+
 // A freed sample in the middle leaves a hole audsrv does not reuse; once the
 // samples above it go too, the next sample lands where it was.
 func TestTopReclaim(t *testing.T) {
