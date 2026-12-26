@@ -5,6 +5,7 @@ package fio
 import (
 	"os"
 	"strings"
+	"time"
 )
 
 // The host backend maps host: onto the current directory, for tests of the
@@ -15,6 +16,11 @@ var next = 3
 var generation int
 
 func sysGeneration() int { return generation }
+
+var t0 = time.Now()
+
+// sysTicks counts at the EE clock rate (294.912 MHz).
+func sysTicks() uint32 { return uint32(time.Since(t0).Nanoseconds() * 294912 / 1000000) }
 
 func sysInit() int { return 0 }
 
@@ -106,3 +112,19 @@ func sysReadWait() int {
 	hostRead.waits++
 	return hostRead.res
 }
+
+// A started seek is done on the first poll. HostSeeks counts them.
+var hostSeek struct{ res int }
+
+// HostSeeks counts the started seeks. Host builds only.
+var HostSeeks int
+
+func sysSeekStart(fd int, off int64) int {
+	HostSeeks++
+	hostSeek.res = sysSeek(fd, off, 0)
+	return 0
+}
+
+func sysSeekPoll() (int, bool) { return hostSeek.res, true }
+
+func sysSeekWait() int { return hostSeek.res }
