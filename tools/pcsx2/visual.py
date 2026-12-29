@@ -31,6 +31,7 @@ INI_OVERRIDES = {
     ("Pad1", "LUp"): "Keyboard/W", ("Pad1", "LDown"): "Keyboard/S",
     ("Pad1", "RLeft"): "Keyboard/F", ("Pad1", "RRight"): "Keyboard/H",
     ("Pad1", "RUp"): "Keyboard/T", ("Pad1", "RDown"): "Keyboard/G",
+    ("Pad1", "L3"): "Keyboard/2", ("Pad1", "R3"): "Keyboard/4",
     # A second pad on keys the first and the hotkeys do not use (PAD2_KEYS).
     ("Pad2", "Type"): "DualShock2",
     ("Pad2", "Up"): "Keyboard/Y", ("Pad2", "Down"): "Keyboard/N",
@@ -48,6 +49,7 @@ PAD_KEYS = {
     "cross": "k", "circle": "l", "triangle": "i", "square": "j",
     "up": "Up", "down": "Down", "left": "Left", "right": "Right",
     "l1": "q", "l2": "1", "r1": "e", "r2": "3",
+    "l3": "2", "r3": "4",
     # Sticks (LLeft ... RDown): full deflection while the key is held.
     "lleft": "a", "lright": "d", "lup": "w", "ldown": "s",
     "rleft": "f", "rright": "h", "rup": "t", "rdown": "g",
