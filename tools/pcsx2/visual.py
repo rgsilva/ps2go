@@ -8,6 +8,7 @@ through ctypes.
 import ctypes
 import os
 import re
+import shlex
 import shutil
 import struct
 import time
@@ -201,11 +202,16 @@ class NetHelpers:
         self.servers.append(imageserver.Server(("0.0.0.0", 9001), imageserver.Handler))
         for srv in self.servers:
             threading.Thread(target=srv.serve_forever, daemon=True).start()
-        # The GoKart server (build/gokart-server), when it has been built.
+        # A program's own server: the command line in PS2GO_NET_SERVER, else
+        # the GoKart server (build/gokart-server) when it has been built.
         self.gokart = None
-        exe = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "build", "gokart-server")
-        if os.path.exists(exe):
-            self.gokart = subprocess.Popen([exe, "-beacon=false"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        cmd = shlex.split(os.environ.get("PS2GO_NET_SERVER", ""))
+        if not cmd:
+            exe = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "build", "gokart-server")
+            if os.path.exists(exe):
+                cmd = [exe, "-beacon=false"]
+        if cmd:
+            self.gokart = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def stop(self):
         if self.gokart:

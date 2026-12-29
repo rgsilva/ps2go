@@ -12,6 +12,7 @@ self=$(cd "$(dirname "$0")" && pwd)
 IFS=:
 for dir in $PATH; do
 	[ "$dir" = "$self" ] && continue
+	[ "$dir" = "$PS2GO_GCC_WRAP" ] && continue
 	[ -x "$dir/mips64r5900el-ps2-elf-gcc" ] && exec "$dir/mips64r5900el-ps2-elf-gcc" "$@"
 done
 unset IFS

@@ -31,7 +31,13 @@ Q = $(if $(filter 1,$(V)),,@)
 LIBC_HEAP ?= 4*1024*1024
 
 TINYGO_FLAGS = -gc precise -opt 2 -target ps2 $(if $(filter 1,$(V)),-x)
-TINYGO_ENV = PS2DEV=$(PS2DEV) PS2DEV_IMAGE=$(IMAGE) PATH=$(PS2GO)/tools:$$PATH \
+# The directory with the gcc wrapper for PATH. In Go's module cache the
+# files are not executable: there tools/gccdir.sh writes a small script in
+# the temp directory that runs the wrapper with sh.
+PS2GO_TOOLS := $(abspath $(PS2GO)/tools)
+PS2GO_BIN := $(shell sh $(PS2GO_TOOLS)/gccdir.sh)
+TINYGO_ENV = PS2DEV=$(PS2DEV) PS2DEV_IMAGE=$(IMAGE) PATH=$(PS2GO_BIN):$$PATH \
+             PS2GO_TOOLS=$(PS2GO_TOOLS) PS2GO_GCC_WRAP=$(PS2GO_BIN) \
              TINYGOROOT=$$($(TINYGO) env TINYGOROOT) \
              PS2GO_HARNESS=$(PS2GO)/tools/pcsx2 PS2GO_PCSX2_DIR=$(PCSX2_DIR)
 

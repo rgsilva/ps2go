@@ -13,20 +13,28 @@ linked against the ps2sdk and gsKit.
 | `libpad` | controllers |
 | `sifrpc` | IOP reset and module loading |
 | `iop` | the IOP modules (IRX), embedded |
-| `fio` | read-only files from `host:` and `cdrom0:` |
+| `fio` | files on `host:`, `cdrom0:` and `mass:` (read; whole-file write on `mass:`) |
+| `usbmass` | USB drive as `mass:` (FAT12/16/32), behind a hub too |
+| `bootpath` | where the program was started from (argv[0]: device and folder) |
+| `audio` | sound through audsrv: ADPCM effects in SPU RAM and a PCM stream |
 | `memcard` | whole files on the memory card in port 1 (`mc0:`): write, read, mkdir, format; ROM modules XMCMAN and XMCSERV |
 | `debug` | text on the screen and on the serial port |
 | `rtc` | wall clock from the console's RTC |
 | `netman`, `ps2ip`, `ps2net` | ethernet, TCP/IP, and the driver behind Go's `net` package |
-| `tls13` | TLS 1.3 client, wired into `ps2net` for `net/http` https |
+| `tls13` | TLS 1.3 client; `ps2net.EnableTLS()` wires it into `net` (`net.DialTLS`, https in `net/http`); without that call a program carries no TLS code (about 1 MB) |
 | `fonts` | FNT fonts |
 | `vec` | `float32` vectors and matrices |
+| `gsmesh` | static 3D meshes: textured, Gouraud-shaded, Z-buffered |
+| `gsreg` | GS register values (blend, dither, sprite texel coordinates) |
+| `gsvideo` | video mode helpers: vsync counter, GS register writes in the draw queue |
+| `ticks` | the EE cycle counter, for profiling |
 | `harness` | guest side of the PCSX2 test harness |
 
 ## Tools
 
 - `tools/pcsx2/`: the headless PCSX2 harness (`ps2test.py`: run, wait for a
-  marker, screenshots, visual comparison, emulated network).
+  marker, screenshots, visual comparison, emulated network). With `--net` it also
+  starts the command line in `PS2GO_NET_SERVER`, a program's own server.
 - `tools/png2raw.py`: PNG to raw GS textures.
 - `tools/mkiso.py`: bootable disc images.
 - `tools/mkpixfont.py`: builds `fonts/pixel.fnt`.
@@ -35,16 +43,23 @@ linked against the ps2sdk and gsKit.
 
 ## Using it from another project
 
-Until this module is published, point at a local checkout in `go.mod`:
+Require a tagged version in `go.mod`:
 
 ```
-require github.com/rgsilva/ps2go v0.0.0
+require github.com/rgsilva/ps2go v0.1.1
+```
+
+To work on the library and the program together, point at a local checkout
+instead, with a `replace` line or a `go.work` file beside the program:
+
+```
 replace github.com/rgsilva/ps2go => ../ps2go
 ```
 
 and include `ps2.mk` from the project's Makefile:
 
 ```make
+# a checkout, or the module cache: $(shell go list -m -f '{{.Dir}}' github.com/rgsilva/ps2go)
 PS2GO ?= ../ps2go
 include $(PS2GO)/ps2.mk
 
