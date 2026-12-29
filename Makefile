@@ -6,13 +6,15 @@ include ps2.mk
 BUILD = build
 SOURCES := $(shell find . \( -name '*.go' -o -name '*.c' -o -name '*.fnt' \) -not -path './$(BUILD)/*')
 
-.PHONY: all check check-fiotest-mass check-padtest check-nettest check-netburst check-mctest check-audio irx run-smoke audiotest-data \
+.PHONY: all check check-fiotest-mass check-padtest check-nettest check-netburst check-mctest check-audio irx-update run-smoke audiotest-data \
 	video480p iso-video480p check-video480p
 .DELETE_ON_ERROR:
 
 all: $(BUILD)/smoke.elf
 
-irx: $(PS2GO_IRX)
+# Copies the embedded IOP modules again from $(PS2DEV); update iop/SDK with it.
+irx-update:
+	$(Q)PS2DEV=$(PS2DEV) sh iop/irx.sh
 
 $(BUILD)/smoke.elf: $(SOURCES) $(PS2GO_IRX) Makefile ps2.mk
 	$(call ps2go_build,$@,./examples/smoke)

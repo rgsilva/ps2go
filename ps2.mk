@@ -43,16 +43,9 @@ define ps2go_build
 	  -ldflags '-extldflags "-Wl,--defsym=_heap_size=$(or $(4),$(LIBC_HEAP))"' -o $(1) $(2)
 endef
 
-# IOP modules the iop package embeds, copied from the ps2sdk.
-PS2GO_IRX = $(PS2GO)/iop/.irx-stamp
-$(PS2GO_IRX): $(PS2GO)/iop/iop.go $(PS2GO)/iop/irx.sh
-	@echo "  IRX     $(PS2GO)/iop"
-	$(Q)PS2DEV=$(PS2DEV) sh $(PS2GO)/iop/irx.sh
-	$(Q)touch $@
-# The including Makefile's first rule stays the default goal.
-ifeq ($(.DEFAULT_GOAL),$(PS2GO_IRX))
-.DEFAULT_GOAL :=
-endif
+# IOP modules the iop package embeds (in the repository; `make irx-update`
+# in ps2go copies them again from $(PS2DEV)).
+PS2GO_IRX = $(wildcard $(PS2GO)/iop/*.irx)
 
 # The PCSX2 harness: $(PS2TEST) [--until 'text'] [--net] [--visual x.steps] x.elf
 TIMEOUT ?= 120

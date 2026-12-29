@@ -1,0 +1,4 @@
+The modules in this folder are the files of ps2sdk/iop/irx in the docker
+image ps2dev/ps2dev:v2.0.0, unchanged.
+
+usbd-hub.irx: usbd of ps2sdk commit b12f8af built with usbd-hub.patch.

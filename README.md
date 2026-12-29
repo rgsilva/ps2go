@@ -56,8 +56,11 @@ check: build/game.elf
 ```
 
 `ps2.mk` reads `config.mk` from the project's directory (`PS2DEV`, `TINYGO`).
-`$(PS2GO_IRX)` copies the IOP modules from `$PS2DEV` into `iop/`; `PS2DEV=...
-go generate ./iop` does the same without make.
+The IOP modules are in the repository (`iop/*.irx`, from the SDK named in
+`iop/SDK`), so a program that requires a tagged version of this module builds
+with no checkout beside it. The ps2sdk in `$PS2DEV` must be that same SDK:
+the modules and the EE libraries talk to each other. `make irx-update`
+copies them again from `$PS2DEV`.
 
 ## Checking this repository
 
@@ -74,7 +77,7 @@ their own terms:
 | File | From | Terms |
 |---|---|---|
 | `fonts/ui*.fnt`, `fonts/ui12.t8` | bitmaps of Liberation Sans Bold | SIL Open Font License 1.1 |
-| `iop/usbd-hub.irx` | the ps2sdk `usbd` module built with `iop/usbd-hub.patch` | Academic Free License 2.0 (ps2sdk) |
+| `iop/*.irx` | IOP modules of the ps2sdk, unchanged; `usbd-hub.irx` is its `usbd` built with `iop/usbd-hub.patch` | Academic Free License 2.0 (ps2sdk) |
 | `tls13/roots.pem` | Mozilla's CA root bundle, as distributed by curl | Mozilla Public License 2.0 |
 
 Programs built with these packages link the ps2sdk and gsKit (Academic Free
