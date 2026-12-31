@@ -1,6 +1,6 @@
 module github.com/rgsilva/ps2go
 
-go 1.25
+go 1.26
 
 require (
 	golang.org/x/crypto v0.43.0

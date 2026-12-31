@@ -4,6 +4,8 @@ Go packages for the PlayStation 2, for programs built with the
 [tinygo-ps2](https://github.com/rgsilva/tinygo-ps2) fork (`-target ps2`) and
 linked against the ps2sdk and gsKit.
 
+Needs Go 1.26 (tested with 1.26.3) and the fork's TinyGo 0.46 or newer.
+
 ## Packages
 
 | Package | What it does |
@@ -46,7 +48,7 @@ linked against the ps2sdk and gsKit.
 Require a tagged version in `go.mod`:
 
 ```
-require github.com/rgsilva/ps2go v0.1.1
+require github.com/rgsilva/ps2go v0.1.2
 ```
 
 To work on the library and the program together, point at a local checkout
